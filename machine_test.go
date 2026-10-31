@@ -41,6 +41,15 @@ func CreateMachine(t *testing.T) *Machine {
 	return machine
 }
 
+// createVirtiofsMachine creates a machine sharing its volumes over virtiofs.
+func createVirtiofsMachine(t *testing.T) *Machine {
+	t.Helper()
+	m := CreateMachine(t)
+	require.NoError(t, m.SetBackendOption("mount", "virtiofs"))
+
+	return m
+}
+
 func TestSuccessfulCommand(t *testing.T) {
 	m := CreateMachine(t)
 
@@ -337,6 +346,21 @@ func TestVolumes(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestLongTmpdir(t *testing.T) {
+	/* Unix socket paths can't be longer than 107 bytes, the machine has to
+	 * start even if the temporary directory is too deep for the virtiofsd
+	 * sockets */
+	tmpdir := filepath.Join(t.TempDir(), strings.Repeat("a", 100))
+	require.NoError(t, os.Mkdir(tmpdir, 0o700))
+	t.Setenv("TMPDIR", tmpdir)
+
+	m := createVirtiofsMachine(t)
+
+	exitcode, err := m.Run("true")
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
+
 func TestDiskSuffix(t *testing.T) {
 	cases := []struct {
 		i    int
@@ -385,6 +409,23 @@ func TestBackendOptionWhileRunning(t *testing.T) {
 	m.running.Store(true)
 
 	require.ErrorContains(t, m.SetBackendOption("key", "value"), "machine is running")
+}
+
+func TestBackendOptionMount(t *testing.T) {
+	m := CreateMachine(t)
+
+	require.ErrorContains(t, m.SetBackendOption("mount", "nfs"), "unknown mount type")
+
+	require.NoError(t, m.SetBackendOption("mount", "virtiofs"))
+	options, err := m.BackendOptions()
+	require.NoError(t, err)
+	require.Equal(t, "virtiofs", options["mount"])
+
+	/* An empty value selects the default */
+	require.NoError(t, m.SetBackendOption("mount", ""))
+	options, err = m.BackendOptions()
+	require.NoError(t, err)
+	require.Equal(t, "9p", options["mount"])
 }
 
 func TestImageLabelUniqueness(t *testing.T) {
