@@ -32,6 +32,7 @@ Application Options:
       --scratch-32bit-compatible  Create the on-disk scratch filesystem so 32-bit programs can list large directories (requires --scratchsize)
       --show-boot                 Show boot/console messages from the fakemachine
   -q, --quiet                     Don't show logs from fakemachine or the backend; only print the command's stdout/stderr
+      --debug                     Print the backend command line and keep generated runtime files (e.g. the initrd) for debugging
       --version                   Print fakemachine version
 
 Help Options:
