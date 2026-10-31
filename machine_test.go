@@ -401,3 +401,21 @@ func TestCommandEscaping(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, exitcode)
 }
+
+func TestDebugKeepsRuntimeDir(t *testing.T) {
+	// The runtime directory is created in TMPDIR, so use an empty one to
+	// find it afterwards.
+	tmpdir := t.TempDir()
+	t.Setenv("TMPDIR", tmpdir)
+
+	m := CreateMachine(t)
+	m.SetDebug(true)
+
+	exitcode, err := m.Run("true")
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+
+	kept, err := filepath.Glob(filepath.Join(tmpdir, "fakemachine-*", "initramfs.cpio"))
+	require.NoError(t, err)
+	require.Len(t, kept, 1, "the runtime directory and its initrd should be kept")
+}
