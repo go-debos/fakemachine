@@ -352,6 +352,21 @@ func TestDiskSuffix(t *testing.T) {
 	}
 }
 
+func TestInitScriptTemplate(t *testing.T) {
+	m := CreateMachine(t)
+
+	init, err := executeInitScriptTemplate(m, m.backend)
+	require.NoError(t, err)
+
+	// every static volume must power off the machine if it fails to mount
+	volumes := tmplStaticVolumes(*m)
+	require.NotEmpty(t, volumes)
+	for _, v := range volumes {
+		require.Contains(t, string(init),
+			tmplMountVolume(m.backend, v)+` || fail "failed to mount `+v.machineDirectory+`,`)
+	}
+}
+
 func TestImageLabelUniqueness(t *testing.T) {
 	m := CreateMachine(t)
 
