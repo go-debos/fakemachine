@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"text/template"
 
@@ -288,7 +289,10 @@ type Machine struct {
 	quiet      bool
 	mergedUsr  bool
 	running    atomic.Bool
-	Environ    []string
+	// optionsMu serialises setting backend options with starting the
+	// machine, so that options cannot change once startup has begun.
+	optionsMu sync.Mutex
+	Environ   []string
 
 	scratchsize  int64
 	scratchpath  string
@@ -695,6 +699,36 @@ func (m *Machine) SetScratchFilesystem32BitCompatible(compatible bool) {
 // returned. It is safe to call from another goroutine.
 func (m *Machine) Running() bool {
 	return m.running.Load()
+}
+
+// SetBackendOption sets the backend specific option key to value. Only the
+// options supported by the backend (see BackendOptions) are accepted; an
+// error is returned for any other key, for a value the backend rejects, or
+// while the machine is running.
+func (m *Machine) SetBackendOption(key, value string) error {
+	m.optionsMu.Lock()
+	defer m.optionsMu.Unlock()
+
+	if m.Running() {
+		return fmt.Errorf("couldn't set backend option %q: the machine is running", key)
+	}
+
+	if err := m.backend.SetOption(key, value); err != nil {
+		return fmt.Errorf("couldn't set %s backend option %q: %w", m.backend.Name(), key, err)
+	}
+
+	return nil
+}
+
+// BackendOptions returns the backend specific options supported by the
+// backend mapped to the values the backend uses.
+func (m *Machine) BackendOptions() (map[string]string, error) {
+	options, err := m.backend.Options()
+	if err != nil {
+		return nil, fmt.Errorf("couldn't get backend options: %w", err)
+	}
+
+	return options, nil
 }
 
 func (m *Machine) generateFstab(w *writerhelper.WriterHelper, backend backend) error {
@@ -1118,7 +1152,9 @@ func (m *Machine) buildInitrd(command string, extracontent [][2]string) (err err
 //
 //nolint:nonamedreturns // Named err allows deferred cleanup errors to amend the returned error.
 func (m *Machine) startup(command string, extracontent [][2]string) (code int, err error) {
+	m.optionsMu.Lock()
 	m.running.Store(true)
+	m.optionsMu.Unlock()
 	defer m.running.Store(false)
 
 	defer func() {

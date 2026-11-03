@@ -35,6 +35,14 @@ func (b qemuBackend) Supported() (bool, error) {
 	return true, nil
 }
 
+func (b qemuBackend) SetOption(key, _ string) error {
+	return errors.New("unknown option, the backend does not support any options")
+}
+
+func (b qemuBackend) Options() (map[string]string, error) {
+	return map[string]string{}, nil
+}
+
 type qemuMachine struct {
 	binary  string
 	console string

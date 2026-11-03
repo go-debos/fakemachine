@@ -92,6 +92,13 @@ type backend interface {
 	// not supported then the error contains a user-facing reason
 	Supported() (bool, error)
 
+	// Set the backend specific option key to value; an error is returned if
+	// the backend does not support the option or rejects the value
+	SetOption(key, value string) error
+
+	// The backend specific options mapped to the values the backend uses
+	Options() (map[string]string, error)
+
 	// Get kernel release version
 	KernelRelease() (string, error)
 
