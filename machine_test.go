@@ -362,6 +362,26 @@ func TestRunning(t *testing.T) {
 	require.False(t, m.Running())
 }
 
+func TestBackendOptionUnknown(t *testing.T) {
+	m := CreateMachine(t)
+
+	before, err := m.BackendOptions()
+	require.NoError(t, err)
+
+	require.Error(t, m.SetBackendOption("does-not-exist", "value"))
+
+	after, err := m.BackendOptions()
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+func TestBackendOptionWhileRunning(t *testing.T) {
+	m := CreateMachine(t)
+	m.running.Store(true)
+
+	require.ErrorContains(t, m.SetBackendOption("key", "value"), "machine is running")
+}
+
 func TestImageLabelUniqueness(t *testing.T) {
 	m := CreateMachine(t)
 
