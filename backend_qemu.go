@@ -48,6 +48,10 @@ var qemuMachines = map[Arch]qemuMachine{
 		binary:  "qemu-system-x86_64",
 		console: "ttyS0",
 		machine: "pc",
+		/* The default qemu64 cpu is x86-64-v1 only, which breaks distros
+		 * built for x86-64-v2/v3 (e.g. RHEL 9/10, Ubuntu amd64v3). "max"
+		 * exposes all features TCG can emulate (x86-64-v3 needs QEMU >= 7.2). */
+		qemuCPU: "max",
 	},
 	Arm64: {
 		binary:  "qemu-system-aarch64",
