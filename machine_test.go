@@ -401,3 +401,26 @@ func TestCommandEscaping(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, exitcode)
 }
+
+func TestQuoteEnviron(t *testing.T) {
+	require.Empty(t, quoteEnviron(nil))
+	require.Equal(t, `"A=b" "C=d e" "F=\"g\\h\" 100%%"`,
+		quoteEnviron([]string{"A=b", "C=d e", `F="g\h" 100%`}))
+}
+
+func TestEnvironWithSpaces(t *testing.T) {
+	if InMachine() {
+		require.Equal(t, "a b  c", os.Getenv("FM_SPACES"))
+		require.Equal(t, `"q" \ 100%`, os.Getenv("FM_SPECIAL"))
+		require.Equal(t, "yes", os.Getenv("IN_FAKE_MACHINE"))
+
+		return
+	}
+
+	m := CreateMachine(t)
+	m.SetEnviron([]string{"FM_SPACES=a b  c", `FM_SPECIAL="q" \ 100%`})
+
+	exitcode, err := m.RunInMachineWithArgs([]string{"-test.run", "TestEnvironWithSpaces"})
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
