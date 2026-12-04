@@ -412,21 +412,12 @@ func TestTimezone(t *testing.T) {
 		return
 	}
 
-	t.Setenv("TZ", "Europe/London")
-
 	m := CreateMachine(t)
+	m.SetEnviron([]string{"TZ=Europe/London"})
 
 	exitcode, err := m.RunInMachineWithArgs([]string{"-test.run", "TestTimezone"})
 	require.NoError(t, err)
 	require.Equal(t, 0, exitcode)
-}
-
-func TestHostTimezoneEnviron(t *testing.T) {
-	t.Setenv("TZ", "Europe/London")
-	require.Equal(t, []string{"TZ=Europe/London"}, hostTimezoneEnviron())
-
-	require.NoError(t, os.Unsetenv("TZ"))
-	require.Empty(t, hostTimezoneEnviron())
 }
 
 func TestLocaltime(t *testing.T) {
