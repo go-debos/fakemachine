@@ -70,13 +70,15 @@ The `qemu` and `kvm` backends support the following options:
   `<root>/lib/modules/<kernel release>` as installed by `make modules_install`.
   The modules required to boot are copied into the initrd from this directory;
   it must contain `modules.dep` and its name must match the release of the
-  kernel being booted. If unset and the directory containing `kernel-path`
-  contains `modules.dep`, as for the `vmlinuz` installed by distributions in
-  the modules directory, that directory is used.
+  kernel being booted. If unset and `kernel-path` is set, the directory
+  containing the kernel image is used; if that directory does not contain
+  `modules.dep`, e.g. in a kernel build tree, no modules are added to the
+  initrd and the required drivers must be built into the kernel. This is
+  checked before booting against the `modules.builtin` file found in the
+  directory containing the kernel image or one of its parents, as generated
+  at the root of a kernel build tree.
 
-If `modules-path` is unset and `kernel-path` is not in a modules directory,
-the modules of the host are used, so the kernel must work with them. If both
-are unset, the kernel and modules of the host are used.
+If both are unset, the kernel and modules of the host are used.
 
 ```
 $ fakemachine \
@@ -98,8 +100,11 @@ By default the currently running kernel is used, or the latest kernel in
 in a container. Its modules are taken from `/usr/lib/modules/<release>`, or
 `/lib/modules/<release>` on systems without merged `/usr`, and the kernel
 image is `vmlinuz` within that directory or else `/boot/vmlinuz-<release>`.
-Distribution kernels usually support all of these. A custom kernel needs the
-following options:
+Distribution kernels usually support all of these. The mainline x86_64
+defconfig builds all of them in, while the arm64 defconfig builds
+`CONFIG_NET_9P`, `CONFIG_NET_9P_VIRTIO` and `CONFIG_9P_FS` as modules, so
+booting an arm64 kernel straight from a build tree requires them to be built
+in. A custom kernel needs the following options:
 
 - `CONFIG_BLK_DEV_INITRD`: boot from the initramfs created by fakemachine.
 - `CONFIG_VIRTIO_PCI`: virtio devices, plus `CONFIG_PCI_HOST_GENERIC` on arm64.
