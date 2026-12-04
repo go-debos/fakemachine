@@ -17,10 +17,12 @@ import (
 
 type qemuBackend struct {
 	machine *Machine
+	// The backend specific options which have been set
+	options map[string]string
 }
 
 func newQemuBackend(m *Machine) qemuBackend {
-	return qemuBackend{machine: m}
+	return qemuBackend{machine: m, options: make(map[string]string)}
 }
 
 func (b qemuBackend) Name() string {
@@ -35,12 +37,31 @@ func (b qemuBackend) Supported() (bool, error) {
 	return true, nil
 }
 
-func (b qemuBackend) SetOption(key, _ string) error {
-	return errors.New("unknown option, the backend does not support any options")
+// The backend specific options supported by the qemu and kvm backends.
+var qemuOptions = []string{
+	// Path to the kernel image to boot
+	"kernel-path",
+}
+
+func (b qemuBackend) SetOption(key, value string) error {
+	if !slices.Contains(qemuOptions, key) {
+		return fmt.Errorf("unknown option, the backend supports %s", strings.Join(qemuOptions, ", "))
+	}
+
+	b.options[key] = value
+
+	return nil
 }
 
 func (b qemuBackend) Options() (map[string]string, error) {
-	return map[string]string{}, nil
+	kernelPath, err := b.KernelPath()
+	if err != nil {
+		return nil, err
+	}
+
+	return map[string]string{
+		"kernel-path": kernelPath,
+	}, nil
 }
 
 type qemuMachine struct {
@@ -125,6 +146,14 @@ func (b qemuBackend) KernelRelease() (string, error) {
 }
 
 func (b qemuBackend) KernelPath() (string, error) {
+	if kernelPath := b.options["kernel-path"]; kernelPath != "" {
+		if _, err := os.Stat(kernelPath); err != nil {
+			return "", fmt.Errorf("failed to stat kernel-path %s: %w", kernelPath, err)
+		}
+
+		return kernelPath, nil
+	}
+
 	/* First we look within the modules directory, as supported by
 	 * various distributions - Arch, Fedora...
 	 *
@@ -341,7 +370,7 @@ type kvmBackend struct {
 }
 
 func newKvmBackend(m *Machine) kvmBackend {
-	return kvmBackend{qemuBackend{machine: m}}
+	return kvmBackend{newQemuBackend(m)}
 }
 
 func (b kvmBackend) Name() string {

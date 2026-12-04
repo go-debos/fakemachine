@@ -56,6 +56,25 @@ Running echo test using kvm backend
 test
 ```
 
+## Backend options
+
+Backend specific options can be passed with `-o, --backend-option KEY:VALUE`.
+Unknown options are rejected. `--print-backend-options` prints the value the
+backend uses for every option it supports, e.g. the path of the host kernel
+when `kernel-path` is unset, before starting the backend.
+
+The `qemu` and `kvm` backends support the following options:
+
+- `kernel-path`: path to the kernel image to boot instead of the host kernel.
+  The modules are still taken from the host, so the kernel must be built
+  to work with the host's modules, or have the required drivers built in.
+
+```
+$ fakemachine \
+  --backend-option kernel-path:/boot/vmlinuz-6.12.0 \
+  echo test
+```
+
 ## Docker container
 
 fakemachine is also available as a container image on [ghcr.io](https://github.com/go-debos/debos/pkgs/container/fakemachine).

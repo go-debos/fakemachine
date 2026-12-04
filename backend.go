@@ -96,7 +96,8 @@ type backend interface {
 	// the backend does not support the option or rejects the value
 	SetOption(key, value string) error
 
-	// The backend specific options mapped to the values the backend uses
+	// The backend specific options mapped to the values the backend uses,
+	// e.g. the path of the host kernel when no kernel-path is set
 	Options() (map[string]string, error)
 
 	// Get kernel release version

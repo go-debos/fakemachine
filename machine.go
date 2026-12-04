@@ -721,7 +721,8 @@ func (m *Machine) SetBackendOption(key, value string) error {
 }
 
 // BackendOptions returns the backend specific options supported by the
-// backend mapped to the values the backend uses.
+// backend mapped to the values the backend uses, e.g. the path of the host
+// kernel when no kernel-path is set.
 func (m *Machine) BackendOptions() (map[string]string, error) {
 	options, err := m.backend.Options()
 	if err != nil {
