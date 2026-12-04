@@ -445,21 +445,24 @@ echo $? > /run/fakemachine/result
 `
 
 // resolvConfWrapper is injected into the command wrapper (as '%[2]s') when
-// systemd-resolved is not available on the host. The DHCP lease written by
-// systemd-networkd carries the DNS servers handed out by the network - this
-// extracts them and writes a plain /etc/resolv.conf so fakemachine can resolve
-// names without a running resolver.
+// systemd-resolved is not available on the host. systemd-networkd writes the
+// active DNS servers to /run/systemd/netif/links/* - this extracts them and
+// writes a plain /etc/resolv.conf so fakemachine can resolve names without a
+// running resolver.
 //
 //nolint:dupword // "done" is intentionally repeated to close the nested loops.
 const resolvConfWrapper = `
 rm -f /etc/resolv.conf
 : > /etc/resolv.conf
-for lease in /run/systemd/netif/leases/*; do
-  [ -f "$lease" ] || continue
-  for dns in $(sed -n 's/^DNS=//p' "$lease"); do
+for state in /run/systemd/netif/links/*; do
+  [ -f "$state" ] || continue
+  for dns in $(sed -n 's/^DNS=//p' "$state"); do
     echo "nameserver $dns" >> /etc/resolv.conf
   done
 done
+if [ ! -s /etc/resolv.conf ]; then
+  echo "WARNING: No DNS servers found for /etc/resolv.conf" >&2
+fi
 `
 
 // The line 'Environment=%[2]s' is used for environment variables optionally
@@ -1006,7 +1009,7 @@ func (m *Machine) buildInitrd(command string, extracontent [][2]string) (err err
 
 	/* systemd-resolved is optional: when it is available on the host it is used
 	   as the resolver. When it is not available, fallback to generating
-	   /etc/resolv.conf from the DHCP lease at runtime. */
+	   /etc/resolv.conf from systemd-networkd link state at runtime. */
 	systemdResolvedPresent := false
 	if _, err := os.Stat("/lib/systemd/systemd-resolved"); err == nil {
 		systemdResolvedPresent = true

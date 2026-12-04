@@ -94,15 +94,21 @@ jobs:
 
   test-name-resolution-without-resolved:
     # fakemachine should work on hosts without systemd-resolved, falling back to
-    # generating /etc/resolv.conf from the DHCP lease. Uninstall systemd-resolved
-    # and check name resolution still works.
-    name: Test name resolution without systemd-resolved
+    # generating /etc/resolv.conf from systemd-networkd link state. Uninstall
+    # systemd-resolved and check name resolution still works.
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - debian-trixie
+          - debian-forky
+    name: Test name resolution without systemd-resolved (${{matrix.os}})
     runs-on: 'ubuntu-latest'
     defaults:
       run:
         shell: bash
     container:
-      image: ghcr.io/go-debos/test-containers/debian-trixie:main
+      image: ghcr.io/go-debos/test-containers/${{matrix.os}}:main
       options: >-
         --security-opt label=disable
         --cap-add=SYS_PTRACE
