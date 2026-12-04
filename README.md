@@ -66,12 +66,25 @@ when `kernel-path` is unset, before starting the backend.
 The `qemu` and `kvm` backends support the following options:
 
 - `kernel-path`: path to the kernel image to boot instead of the host kernel.
-  The modules are still taken from the host, so the kernel must be built
-  to work with the host's modules, or have the required drivers built in.
+- `modules-path`: path to the modules directory of the kernel to boot, e.g.
+  `<root>/lib/modules/<kernel release>` as installed by `make modules_install`.
+  The modules required to boot are copied into the initrd from this directory;
+  it must contain `modules.dep` and its name must match the release of the
+  kernel being booted. If unset and the directory containing `kernel-path`
+  contains `modules.dep`, as for the `vmlinuz` installed by distributions in
+  the modules directory, that directory is used.
+
+If `modules-path` is unset and `kernel-path` is not in a modules directory,
+the modules of the host are used, so the kernel must work with them. If both
+are unset, the kernel and modules of the host are used.
 
 ```
 $ fakemachine \
-  --backend-option kernel-path:/boot/vmlinuz-6.12.0 \
+  --backend-option kernel-path:/path/to/Image \
+  --backend-option modules-path:/path/to/lib/modules/6.12.0 \
+  echo test
+$ fakemachine \
+  --backend-option kernel-path:/path/to/lib/modules/6.12.0/vmlinuz \
   echo test
 ```
 

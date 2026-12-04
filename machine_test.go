@@ -2,8 +2,11 @@ package fakemachine
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
+	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -13,7 +16,9 @@ import (
 	"syscall"
 	"testing"
 
+	writerhelper "github.com/go-debos/fakemachine/cpio"
 	"github.com/stretchr/testify/require"
+	cpio "github.com/surma/gocpio"
 )
 
 var (
@@ -430,4 +435,153 @@ func TestCommandEscaping(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 0, exitcode)
+}
+
+// linkedModulesDir returns a modules directory outside of the standard
+// location, named after the release of the host's modules directory it
+// links to.
+func linkedModulesDir(t *testing.T, m *Machine) string {
+	t.Helper()
+
+	release, err := m.backend.KernelRelease()
+	require.NoError(t, err)
+
+	hostdir := filepath.Join("/lib/modules", release)
+	if _, err := os.Stat(filepath.Join(hostdir, "modules.dep")); err != nil {
+		t.Skipf("no kernel modules directory at %s: %v", hostdir, err)
+	}
+
+	moddir := filepath.Join(t.TempDir(), release)
+	require.NoError(t, os.Symlink(hostdir, moddir))
+
+	return moddir
+}
+
+func TestModulesPath(t *testing.T) {
+	m := CreateMachine(t)
+	moddir := linkedModulesDir(t, m)
+
+	require.NoError(t, m.SetBackendOption("modules-path", moddir))
+
+	exitcode, err := m.Run("test -e /lib/modules/$(uname -r)/modules.dep")
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
+
+func TestModulesPathRelative(t *testing.T) {
+	m := CreateMachine(t)
+	moddir := linkedModulesDir(t, m)
+
+	// Relative paths must be resolved to the real directory name, also
+	// for ".", and to a symlink target independent of the working directory.
+	t.Chdir(moddir)
+	require.NoError(t, m.SetBackendOption("modules-path", "."))
+
+	release, err := m.backend.KernelRelease()
+	require.NoError(t, err)
+	require.Equal(t, filepath.Base(moddir), release)
+
+	exitcode, err := m.Run("test -e /lib/modules/$(uname -r)/modules.dep")
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
+
+// readCpioFiles returns the content of the regular files in the cpio archive
+// r, keyed by their path.
+func readCpioFiles(t *testing.T, r io.Reader) map[string]string {
+	t.Helper()
+
+	files := make(map[string]string)
+	reader := cpio.NewReader(r)
+	for {
+		hdr, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		if hdr.IsTrailer() {
+			break
+		}
+		if hdr.Type != cpio.TYPE_REG {
+			continue
+		}
+
+		content, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		files[hdr.Name] = string(content)
+	}
+
+	return files
+}
+
+func TestModulesPathInitrd(t *testing.T) {
+	m := CreateMachine(t)
+	moddir := linkedModulesDir(t, m)
+
+	require.NoError(t, m.SetBackendOption("modules-path", moddir))
+
+	release, err := m.backend.KernelRelease()
+	require.NoError(t, err)
+
+	// modinfo is in /sbin, which is added to PATH when the machine starts.
+	t.Setenv("PATH", os.Getenv("PATH")+":/sbin:/usr/sbin")
+
+	for _, mergedUsr := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mergedUsr=%t", mergedUsr), func(t *testing.T) {
+			m.mergedUsr = mergedUsr
+			prefix := ""
+			if mergedUsr {
+				prefix = "/usr"
+			}
+			destdir := prefix + "/lib/modules/" + release
+
+			var buf bytes.Buffer
+			w := writerhelper.NewWriterHelper(&buf)
+			require.NoError(t, m.writerKernelModules(w, moddir, m.backend.InitModules()))
+			require.NoError(t, w.Close())
+
+			// Everything is placed at the standard location within the
+			// initrd, not at the location of the modules on the host.
+			files := readCpioFiles(t, &buf)
+			for name := range files {
+				require.True(t, strings.HasPrefix(name, destdir+"/"), "%s is not within %s", name, destdir)
+			}
+
+			dep, ok := files[destdir+"/modules.dep"]
+			require.True(t, ok, "modules.dep missing from the initrd")
+
+			// Every module and dependency listed in modules.dep is in the
+			// initrd, at the path modules.dep gives for it.
+			for line := range strings.SplitSeq(dep, "\n") {
+				if line == "" {
+					continue
+				}
+
+				mod, deps, found := strings.Cut(line, ":")
+				require.True(t, found, "malformed modules.dep line %q", line)
+				for _, modpath := range append([]string{mod}, strings.Fields(deps)...) {
+					require.True(t, strings.HasPrefix(modpath, "/lib/modules/"+release+"/"),
+						"%s is not within the modules directory", modpath)
+					require.Contains(t, files, prefix+modpath)
+				}
+			}
+		})
+	}
+}
+
+func TestKernelPathModulesDir(t *testing.T) {
+	m := CreateMachine(t)
+
+	// The kernel is installed as vmlinuz within the modules directory.
+	moddir := filepath.Join(t.TempDir(), "1.2.3-test")
+	require.NoError(t, os.Mkdir(moddir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(moddir, "modules.dep"), nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(moddir, "vmlinuz"), nil, 0o600))
+
+	t.Chdir(moddir)
+	require.NoError(t, m.SetBackendOption("kernel-path", "vmlinuz"))
+
+	release, err := m.backend.KernelRelease()
+	require.NoError(t, err)
+	require.Equal(t, "1.2.3-test", release)
 }
