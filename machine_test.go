@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -398,6 +399,53 @@ func TestCommandEscaping(t *testing.T) {
 		"-test.v", "-test.run",
 		"TestCommandEscaping", "-testarg", "$s'n\\akes",
 	})
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
+
+func TestTimezone(t *testing.T) {
+	if InMachine() {
+		// 2026-08-05 12:00 UTC, in daylight saving time in Europe/London
+		_, offset := time.Date(2026, time.August, 5, 12, 0, 0, 0, time.UTC).Local().Zone() //nolint:gosmopolitan // checks the local timezone of the machine
+		require.Equal(t, 3600, offset)
+
+		return
+	}
+
+	t.Setenv("TZ", "Europe/London")
+
+	m := CreateMachine(t)
+
+	exitcode, err := m.RunInMachineWithArgs([]string{"-test.run", "TestTimezone"})
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
+
+func TestHostTimezoneEnviron(t *testing.T) {
+	t.Setenv("TZ", "Europe/London")
+	require.Equal(t, []string{"TZ=Europe/London"}, hostTimezoneEnviron())
+
+	require.NoError(t, os.Unsetenv("TZ"))
+	require.Empty(t, hostTimezoneEnviron())
+}
+
+func TestLocaltime(t *testing.T) {
+	if InMachine() {
+		localtime, err := os.ReadFile("/etc/localtime")
+		require.NoError(t, err)
+		require.Equal(t, testArg, strconv.Itoa(len(localtime)))
+
+		return
+	}
+
+	localtime, err := os.ReadFile("/etc/localtime")
+	if err != nil {
+		t.Skip("the host has no /etc/localtime")
+	}
+
+	m := CreateMachine(t)
+
+	exitcode, err := m.RunInMachineWithArgs([]string{"-test.run", "TestLocaltime", "-testarg", strconv.Itoa(len(localtime))})
 	require.NoError(t, err)
 	require.Equal(t, 0, exitcode)
 }

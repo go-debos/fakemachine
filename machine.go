@@ -777,6 +777,18 @@ func (m *Machine) SetEnviron(environ []string) {
 	m.Environ = environ
 }
 
+// hostTimezoneEnviron returns the TZ of the host as an environment assignment,
+// or nothing when the host has none. It is meant to precede the environment
+// configured with SetEnviron(), so that an explicit TZ takes precedence.
+func hostTimezoneEnviron() []string {
+	tz, ok := os.LookupEnv("TZ")
+	if !ok {
+		return nil
+	}
+
+	return []string{"TZ=" + tz}
+}
+
 func (m *Machine) writerKernelModules(w *writerhelper.WriterHelper, moddir string, modules []string) error {
 	if len(modules) == 0 {
 		return nil
@@ -1007,6 +1019,18 @@ func (m *Machine) buildInitrd(command string, extracontent [][2]string) (err err
 		return fmt.Errorf("failed to copy nsswitch.conf: %w", err)
 	}
 
+	// Provide the host's timezone to the machine, which is otherwise UTC
+	for _, file := range []string{"/etc/localtime", "/etc/timezone"} {
+		if _, statErr := os.Stat(file); statErr != nil {
+			continue
+		}
+
+		err = w.CopyFile(file)
+		if err != nil {
+			return fmt.Errorf("failed to copy %s: %w", file, err)
+		}
+	}
+
 	// udev rules
 	udevRules := strings.Join(m.backend.UdevRules(), "\n") + "\n"
 	err = w.WriteFile("/etc/udev/rules.d/61-fakemachine.rules", udevRules, 0o444)
@@ -1059,8 +1083,11 @@ func (m *Machine) buildInitrd(command string, extracontent [][2]string) (err err
 		return fmt.Errorf("failed to write kernel modules: %w", err)
 	}
 
+	// The TZ of the host comes first so that a TZ set with SetEnviron() wins.
+	environ := strings.Join(append(hostTimezoneEnviron(), m.Environ...), " ")
+
 	err = w.WriteFile("etc/systemd/system/fakemachine.service",
-		fmt.Sprintf(serviceTemplate, m.backend.JobOutputTTY(), strings.Join(m.Environ, " "), resolvDep), 0o644)
+		fmt.Sprintf(serviceTemplate, m.backend.JobOutputTTY(), environ, resolvDep), 0o644)
 	if err != nil {
 		return fmt.Errorf("failed to write fakemachine.service: %w", err)
 	}
