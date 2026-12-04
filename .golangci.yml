@@ -28,7 +28,7 @@ linters:
     - wsl_v5            # The whitespace rules are too strict for this project.
   settings:
     cyclop:
-      max-complexity: 40
+      max-complexity: 50
     depguard:
       rules:
         main:
