@@ -431,3 +431,69 @@ func TestCommandEscaping(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, exitcode)
 }
+
+// linkedModulesDir returns a modules directory outside of the standard
+// location, named after the release of the host's modules directory it
+// links to.
+func linkedModulesDir(t *testing.T, m *Machine) string {
+	t.Helper()
+
+	release, err := m.backend.KernelRelease()
+	require.NoError(t, err)
+
+	hostdir := filepath.Join("/lib/modules", release)
+	if _, err := os.Stat(filepath.Join(hostdir, "modules.dep")); err != nil {
+		t.Skipf("no kernel modules directory at %s: %v", hostdir, err)
+	}
+
+	moddir := filepath.Join(t.TempDir(), release)
+	require.NoError(t, os.Symlink(hostdir, moddir))
+
+	return moddir
+}
+
+func TestModulesPath(t *testing.T) {
+	m := CreateMachine(t)
+	moddir := linkedModulesDir(t, m)
+
+	require.NoError(t, m.SetBackendOption("modules-path", moddir))
+
+	exitcode, err := m.Run("test -e /lib/modules/$(uname -r)/modules.dep")
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
+
+func TestModulesPathRelative(t *testing.T) {
+	m := CreateMachine(t)
+	moddir := linkedModulesDir(t, m)
+
+	// Relative paths must be resolved to the real directory name, also
+	// for ".", and to a symlink target independent of the working directory.
+	t.Chdir(moddir)
+	require.NoError(t, m.SetBackendOption("modules-path", "."))
+
+	release, err := m.backend.KernelRelease()
+	require.NoError(t, err)
+	require.Equal(t, filepath.Base(moddir), release)
+
+	exitcode, err := m.Run("test -e /lib/modules/$(uname -r)/modules.dep")
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
+
+func TestKernelPathModulesDir(t *testing.T) {
+	m := CreateMachine(t)
+
+	// The kernel is installed as vmlinuz within the modules directory.
+	moddir := filepath.Join(t.TempDir(), "1.2.3-test")
+	require.NoError(t, os.Mkdir(moddir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(moddir, "modules.dep"), nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(moddir, "vmlinuz"), nil, 0o600))
+
+	t.Chdir(moddir)
+	require.NoError(t, m.SetBackendOption("kernel-path", "vmlinuz"))
+
+	release, err := m.backend.KernelRelease()
+	require.NoError(t, err)
+	require.Equal(t, "1.2.3-test", release)
+}
