@@ -148,6 +148,7 @@ func setupEnviron(m *fakemachine.Machine, options Options) {
 		"rsync_proxy",
 		"all_proxy",
 		"no_proxy",
+		"tz",
 	}
 
 	// First add variables from host
