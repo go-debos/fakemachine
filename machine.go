@@ -496,6 +496,21 @@ SendSIGHUP=yes
 LimitNOFILE=4096
 `
 
+// quoteEnviron formats environ, in "KEY=value" form, for the Environment=
+// setting of a systemd unit. Each assignment is quoted so that a value
+// containing whitespace is not split into several assignments, and
+// backslashes, quotes, newlines and % (a specifier in unit files) are escaped.
+func quoteEnviron(environ []string) string {
+	escaper := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "%", "%%")
+	quoted := make([]string, 0, len(environ))
+
+	for _, e := range environ {
+		quoted = append(quoted, `"`+escaper.Replace(e)+`"`)
+	}
+
+	return strings.Join(quoted, " ")
+}
+
 // helper function to generate a mount command for a given mountpoint.
 func tmplMountVolume(b backend, m mountPoint) string {
 	fsType, options := b.MountParameters(m)
@@ -1063,7 +1078,7 @@ func (m *Machine) buildInitrd(command string, extracontent [][2]string) (err err
 	}
 
 	err = w.WriteFile("etc/systemd/system/fakemachine.service",
-		fmt.Sprintf(serviceTemplate, m.backend.JobOutputTTY(), strings.Join(m.Environ, " "), resolvDep), 0o644)
+		fmt.Sprintf(serviceTemplate, m.backend.JobOutputTTY(), quoteEnviron(m.Environ), resolvDep), 0o644)
 	if err != nil {
 		return fmt.Errorf("failed to write fakemachine.service: %w", err)
 	}
