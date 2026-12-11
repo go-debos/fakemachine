@@ -244,7 +244,7 @@ func (b qemuBackend) StartQemu(kvm bool) (bool, error) {
 		"-kernel", kernelPath,
 		"-initrd", m.initrdpath,
 		"-display", "none",
-		"-netdev", "user,id=net0",
+		"-netdev", "user,id=net0,ipv6-net=fd00:fa4e::/64",
 		/* fakemachine boots the kernel directly, so the NIC's iPXE
 		 * option ROM is never used. Don't load it, so qemu doesn't
 		 * fail when the ROM isn't installed. */
