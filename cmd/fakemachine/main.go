@@ -148,20 +148,16 @@ func setupEnviron(m *fakemachine.Machine, options Options) {
 		"rsync_proxy",
 		"all_proxy",
 		"no_proxy",
+		"tz",
 	}
 
-	// First add variables from host
+	// First add variables from host. Empty values are kept, as they can be
+	// meaningful (an empty TZ selects UTC); -e can still unset them below.
 	for _, e := range environVars {
-		lowerVar := strings.ToLower(e) // lowercase not really needed
-		lowerVal := os.Getenv(lowerVar)
-		if lowerVal != "" {
-			EnvironVars[lowerVar] = lowerVal
-		}
-
-		upperVar := strings.ToUpper(e)
-		upperVal := os.Getenv(upperVar)
-		if upperVal != "" {
-			EnvironVars[upperVar] = upperVal
+		for _, name := range []string{strings.ToLower(e), strings.ToUpper(e)} {
+			if val, ok := os.LookupEnv(name); ok {
+				EnvironVars[name] = val
+			}
 		}
 	}
 

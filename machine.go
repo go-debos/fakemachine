@@ -1010,6 +1010,18 @@ func (m *Machine) buildInitrd(command string, extracontent [][2]string) (err err
 		return fmt.Errorf("failed to copy nsswitch.conf: %w", err)
 	}
 
+	// Provide the host's timezone to the machine, which is otherwise UTC
+	for _, file := range []string{"/etc/localtime", "/etc/timezone"} {
+		if _, statErr := os.Stat(file); statErr != nil {
+			continue
+		}
+
+		err = w.CopyFile(file)
+		if err != nil {
+			return fmt.Errorf("failed to copy %s: %w", file, err)
+		}
+	}
+
 	// udev rules
 	udevRules := strings.Join(m.backend.UdevRules(), "\n") + "\n"
 	err = w.WriteFile("/etc/udev/rules.d/61-fakemachine.rules", udevRules, 0o444)
