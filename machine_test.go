@@ -3,6 +3,7 @@ package fakemachine
 import (
 	"bufio"
 	"encoding/binary"
+	"errors"
 	"flag"
 	"io"
 	"math"
@@ -252,6 +253,97 @@ fi
 	exitcode, err := m.Run(command)
 	require.NoError(t, err)
 	require.Equal(t, 0, exitcode)
+}
+
+// captureStdout redirects os.Stdout while fn runs and returns everything
+// written to it. The backends hand os.Stdout to the machine process, so this
+// also captures the output of the command running in the machine.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+
+	type captured struct {
+		data []byte
+		err  error
+	}
+
+	// Buffered so the reader can always finish, even if nothing receives.
+	output := make(chan captured, 1)
+	go func() {
+		data, err := io.ReadAll(r)
+		output <- captured{data, errors.Join(err, r.Close())}
+	}()
+
+	stdout := os.Stdout
+	os.Stdout = w
+	// Also restore os.Stdout and close the pipe if fn aborts the test, so
+	// the reader sees EOF. Closing w twice only returns an ignored error.
+	defer func() {
+		os.Stdout = stdout
+		_ = w.Close()
+	}()
+
+	fn()
+
+	// Restore os.Stdout before closing w, so nothing writes to a closed pipe.
+	os.Stdout = stdout
+	require.NoError(t, w.Close())
+	c := <-output
+	require.NoError(t, c.err)
+
+	// Echo the output so it still shows up in the test log.
+	t.Log(string(c.data))
+
+	return string(c.data)
+}
+
+const oomMessage = "fakemachine: the out-of-memory killer killed"
+
+// oomSink keeps the memory allocated by TestOutOfMemory reachable.
+var oomSink [][]byte
+
+func TestOutOfMemory(t *testing.T) {
+	if InMachine() {
+		// Allocate memory until the out-of-memory killer kills us. This is
+		// done in Go rather than with a command from the host (e.g. tail on
+		// /dev/zero) as their behaviour differs between implementations.
+		for {
+			chunk := make([]byte, 1<<20)
+			// Touch every page so the memory is actually committed.
+			for i := 0; i < len(chunk); i += os.Getpagesize() {
+				chunk[i] = 1
+			}
+
+			oomSink = append(oomSink, chunk)
+		}
+	}
+
+	m := CreateMachine(t)
+	m.SetMemory(512)
+
+	var exitcode int
+	var err error
+	output := captureStdout(t, func() {
+		exitcode, err = m.RunInMachineWithArgs([]string{"-test.run", "^TestOutOfMemory$"})
+	})
+	require.NoError(t, err)
+	require.Equal(t, 137, exitcode)
+	require.Contains(t, output, oomMessage)
+}
+
+func TestNoOutOfMemoryReport(t *testing.T) {
+	m := CreateMachine(t)
+
+	var exitcode int
+	var err error
+	output := captureStdout(t, func() {
+		exitcode, err = m.Run("true")
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+	require.NotContains(t, output, oomMessage)
 }
 
 func TestSpawnMachine(t *testing.T) {
