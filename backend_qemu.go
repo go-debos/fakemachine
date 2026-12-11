@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -17,10 +18,12 @@ import (
 
 type qemuBackend struct {
 	machine *Machine
+	// The backend specific options which have been set
+	options map[string]string
 }
 
 func newQemuBackend(m *Machine) qemuBackend {
-	return qemuBackend{machine: m}
+	return qemuBackend{machine: m, options: make(map[string]string)}
 }
 
 func (b qemuBackend) Name() string {
@@ -33,6 +36,43 @@ func (b qemuBackend) Supported() (bool, error) {
 	}
 
 	return true, nil
+}
+
+// The backend specific options supported by the qemu and kvm backends.
+var qemuOptions = []string{
+	// Path to the kernel image to boot
+	"kernel-path",
+	// Path to the modules directory of the kernel to boot, named after
+	// the kernel release; defaults to the directory containing
+	// kernel-path if that is a modules directory
+	"modules-path",
+}
+
+func (b qemuBackend) SetOption(key, value string) error {
+	if !slices.Contains(qemuOptions, key) {
+		return fmt.Errorf("unknown option, the backend supports %s", strings.Join(qemuOptions, ", "))
+	}
+
+	b.options[key] = value
+
+	return nil
+}
+
+func (b qemuBackend) Options() (map[string]string, error) {
+	kernelPath, err := b.KernelPath()
+	if err != nil {
+		return nil, err
+	}
+
+	moddir, err := b.ModulePath()
+	if err != nil {
+		return nil, err
+	}
+
+	return map[string]string{
+		"kernel-path":  kernelPath,
+		"modules-path": moddir,
+	}, nil
 }
 
 type qemuMachine struct {
@@ -80,7 +120,45 @@ func (b qemuBackend) QemuPath() (string, error) {
 	return path, nil
 }
 
+// absPath returns p as a clean absolute path so that the final element is
+// the real directory name even for relative paths such as ".".
+func absPath(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+
+	return path.Clean(p)
+}
+
+// customModulePath returns the modules directory set by the modules-path
+// option or, if unset, the directory containing the kernel set by the
+// kernel-path option if it is a modules directory, as distributions install
+// the kernel as vmlinuz within it; "" is returned otherwise.
+func (b qemuBackend) customModulePath() string {
+	options := b.options
+	if moddir := options["modules-path"]; moddir != "" {
+		return absPath(moddir)
+	}
+
+	if kernelPath := options["kernel-path"]; kernelPath != "" {
+		moddir := path.Dir(absPath(kernelPath))
+		if _, err := os.Stat(path.Join(moddir, "modules.dep")); err == nil {
+			return moddir
+		}
+	}
+
+	return ""
+}
+
 func (b qemuBackend) KernelRelease() (string, error) {
+	if moddir := b.customModulePath(); moddir != "" {
+		if _, err := os.Stat(path.Join(moddir, "modules.dep")); err != nil {
+			return "", fmt.Errorf("%s is not a kernel modules directory: %w", moddir, err)
+		}
+
+		return path.Base(moddir), nil
+	}
+
 	/* First try the kernel the current system is running, but if there are no
 	 * modules for that try the latest from /lib/modules. The former works best
 	 * for systems directly running fakemachine, the latter makes sense in docker
@@ -121,6 +199,14 @@ func (b qemuBackend) KernelRelease() (string, error) {
 }
 
 func (b qemuBackend) KernelPath() (string, error) {
+	if kernelPath := b.options["kernel-path"]; kernelPath != "" {
+		if _, err := os.Stat(kernelPath); err != nil {
+			return "", fmt.Errorf("failed to stat kernel-path %s: %w", kernelPath, err)
+		}
+
+		return kernelPath, nil
+	}
+
 	/* First we look within the modules directory, as supported by
 	 * various distributions - Arch, Fedora...
 	 *
@@ -172,6 +258,9 @@ func (b qemuBackend) ModulePath() (string, error) {
 	}
 
 	moddir = path.Join(moddir, kernelRelease)
+	if custom := b.customModulePath(); custom != "" {
+		moddir = custom
+	}
 	if _, err := os.Stat(moddir); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf("module directory not found at %s: %w", moddir, err)
@@ -337,7 +426,7 @@ type kvmBackend struct {
 }
 
 func newKvmBackend(m *Machine) kvmBackend {
-	return kvmBackend{qemuBackend{machine: m}}
+	return kvmBackend{newQemuBackend(m)}
 }
 
 func (b kvmBackend) Name() string {
