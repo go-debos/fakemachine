@@ -63,7 +63,7 @@ func TestNetworkDNS(t *testing.T) {
 func TestImage(t *testing.T) {
 	m := CreateMachine(t)
 
-	_, err := m.CreateImage("test.img", 1024*1024)
+	_, err := m.CreateImage(filepath.Join(t.TempDir(), "test.img"), 1024*1024)
 	require.NoError(t, err)
 	exitcode, err := m.Run("test -b /dev/disk/by-fakemachine-label/fakedisk-0")
 	require.NoError(t, err)
@@ -92,7 +92,7 @@ func AssertSectorSize(t *testing.T, sectorsize int) {
 
 	m := CreateMachine(t)
 	m.SetSectorSize(sectorsize)
-	_, err := m.CreateImage("test-"+strconv.Itoa(sectorsize)+"-sector-size.img", 1024*1024)
+	_, err := m.CreateImage(filepath.Join(t.TempDir(), "test.img"), 1024*1024)
 	require.NoError(t, err)
 
 	testName := ""
@@ -289,10 +289,11 @@ func TestImageLabel(t *testing.T) {
 	}
 
 	m := CreateMachine(t)
-	autolabel, err := m.CreateImage("test-autolabel.img", 1024*1024)
+	dir := t.TempDir()
+	autolabel, err := m.CreateImage(filepath.Join(dir, "test-autolabel.img"), 1024*1024)
 	require.NoError(t, err)
 
-	labeled, err := m.CreateImageWithLabel("test-labeled.img", 1024*1024, "test-labeled")
+	labeled, err := m.CreateImageWithLabel(filepath.Join(dir, "test-labeled.img"), 1024*1024, "test-labeled")
 	require.NoError(t, err)
 
 	exitcode, err := m.RunInMachineWithArgs([]string{"-test.run", "TestImageLabel", autolabel, labeled})
@@ -355,10 +356,11 @@ func TestDiskSuffix(t *testing.T) {
 func TestImageLabelUniqueness(t *testing.T) {
 	m := CreateMachine(t)
 
-	_, err := m.CreateImageWithLabel("test.img", 1024*1024, "my-disk")
+	dir := t.TempDir()
+	_, err := m.CreateImageWithLabel(filepath.Join(dir, "test.img"), 1024*1024, "my-disk")
 	require.NoError(t, err)
 
-	_, err = m.CreateImageWithLabel("test2.img", 1024*1024, "my-disk")
+	_, err = m.CreateImageWithLabel(filepath.Join(dir, "test2.img"), 1024*1024, "my-disk")
 	require.Error(t, err)
 }
 
