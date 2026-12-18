@@ -384,6 +384,48 @@ func TestVolumeFileOperations(t *testing.T) {
 	require.Equal(t, 0, exitcode)
 }
 
+func TestVolumeXattrs(t *testing.T) {
+	const name = "user.fakemachine"
+
+	if InMachine() {
+		file := "/test-volume/guest"
+		require.NoError(t, os.WriteFile(file, nil, 0o600))
+		require.NoError(t, syscall.Setxattr(file, name, []byte("guest"), 0))
+
+		buf := make([]byte, 64)
+		n, err := syscall.Getxattr("/test-volume/host", name, buf)
+		require.NoError(t, err)
+		require.Equal(t, "host", string(buf[:n]))
+
+		return
+	}
+
+	/* 9p passes user.* attributes through, virtiofs has to as well */
+	for _, mount := range qemuMountTypes {
+		t.Run(mount, func(t *testing.T) {
+			dir := t.TempDir()
+			host := filepath.Join(dir, "host")
+			require.NoError(t, os.WriteFile(host, nil, 0o600))
+			if err := syscall.Setxattr(host, name, []byte("host"), 0); err != nil {
+				t.Skipf("Host directory doesn't support user extended attributes: %v", err)
+			}
+
+			m := CreateMachine(t)
+			require.NoError(t, m.SetBackendOption("mount", mount))
+			m.AddVolumeAt(dir, "/test-volume")
+
+			exitcode, err := m.RunInMachineWithArgs([]string{"-test.run", "^TestVolumeXattrs$"})
+			require.NoError(t, err)
+			require.Equal(t, 0, exitcode)
+
+			buf := make([]byte, 64)
+			n, err := syscall.Getxattr(filepath.Join(dir, "guest"), name, buf)
+			require.NoError(t, err)
+			require.Equal(t, "guest", string(buf[:n]))
+		})
+	}
+}
+
 func TestLongTmpdir(t *testing.T) {
 	/* Unix socket paths can't be longer than 107 bytes, the machine has to
 	 * start even if the temporary directory is too deep for the virtiofsd

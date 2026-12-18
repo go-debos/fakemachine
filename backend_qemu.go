@@ -454,6 +454,15 @@ func (b qemuBackend) startVirtiofsd(virtiofsd string, socketPath string, point m
 		 * privileges; its seccomp filter stays enabled */
 		"--sandbox", "none",
 		"--log-level", "error",
+		/* Only pass through user.* extended attributes, like 9p with
+		 * security_model=none does, so the guest can't set e.g.
+		 * security.capability or trusted.* on the host's files */
+		"--xattr",
+		"--xattrmap=:ok:all:user.:user.::bad:all:::",
+		/* With extended attributes enabled the guest kernel otherwise
+		 * looks up security.capability before every write to remove
+		 * it; let virtiofsd clear it and the setuid/setgid bits */
+		"--killpriv-v2",
 		/* File handles need CAP_DAC_READ_SEARCH, which e.g. docker
 		 * containers lack; since virtiofsd 1.14 root defaults to
 		 * "prefer", which fails to start without it. Without them every
