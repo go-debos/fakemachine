@@ -911,6 +911,29 @@ func writeSystemConfig(w *writerhelper.WriterHelper) error {
 		return fmt.Errorf("failed to copy nsswitch.conf: %w", err)
 	}
 
+	return copyHostTimezone(w)
+}
+
+// copyHostTimezone copies the timezone configuration of the host into the
+// initrd, as the machine would otherwise use UTC. Files the host doesn't
+// have are skipped. Symbolic links are followed, and the zone database is
+// available in the machine through the mounted /usr.
+func copyHostTimezone(w *writerhelper.WriterHelper) error {
+	for _, file := range []string{"/etc/localtime", "/etc/timezone"} {
+		_, err := os.Stat(file)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("failed to stat %s: %w", file, err)
+		}
+
+		err = w.CopyFile(file)
+		if err != nil {
+			return fmt.Errorf("failed to copy %s: %w", file, err)
+		}
+	}
+
 	return nil
 }
 
