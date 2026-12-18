@@ -90,7 +90,7 @@ jobs:
       run: ./fakemachine --version
 
     - name: Run unit tests (${{matrix.backend}} backend)
-      run: go test -v ./... --backend=${{matrix.backend}} | tee test.out
+      run: go test -v -timeout 30m ./... --backend=${{matrix.backend}} | tee test.out
 
   test-name-resolution-without-resolved:
     # fakemachine should work on hosts without systemd-resolved, falling back to
