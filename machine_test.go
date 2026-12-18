@@ -2,8 +2,11 @@ package fakemachine
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
+	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -13,17 +16,29 @@ import (
 	"syscall"
 	"testing"
 
+	writerhelper "github.com/go-debos/fakemachine/cpio"
 	"github.com/stretchr/testify/require"
+	cpio "github.com/surma/gocpio"
 )
 
 var (
-	backendName string
-	testArg     string
+	backendName    string
+	backendOptions = map[string]string{}
+	testArg        string
 )
 
 //nolint:gochecknoinits // Injects additional command-line flags to unit tests.
 func init() {
 	flag.StringVar(&backendName, "backend", "auto", "Fakemachine backend to use")
+	flag.Func("backend-option", "Backend specific option to set on every machine (use KEY:VALUE syntax, may be repeated)", func(option string) error {
+		key, value, found := strings.Cut(option, ":")
+		if !found {
+			return fmt.Errorf("backend option %q isn't in KEY:VALUE syntax", option)
+		}
+		backendOptions[key] = value
+
+		return nil
+	})
 	flag.StringVar(&testArg, "testarg", "", "Test specific argument")
 }
 
@@ -33,7 +48,20 @@ func CreateMachine(t *testing.T) *Machine {
 	require.NoError(t, err)
 	machine.SetNumCPUs(2)
 
+	for key, value := range backendOptions {
+		require.NoError(t, machine.SetBackendOption(key, value))
+	}
+
 	return machine
+}
+
+// createVirtiofsMachine creates a machine sharing its volumes over virtiofs.
+func createVirtiofsMachine(t *testing.T) *Machine {
+	t.Helper()
+	m := CreateMachine(t)
+	require.NoError(t, m.SetBackendOption("mount", "virtiofs"))
+
+	return m
 }
 
 func TestSuccessfulCommand(t *testing.T) {
@@ -332,6 +360,101 @@ func TestVolumes(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestVolumeFileOperations(t *testing.T) {
+	if InMachine() {
+		dir := "/test-volume"
+
+		/* ftruncate on an unlinked file, as done by tempfile users such
+		 * as bmaptool (#179) */
+		f, err := os.CreateTemp(dir, "unlinked")
+		require.NoError(t, err)
+		require.NoError(t, os.Remove(f.Name()))
+		require.NoError(t, f.Truncate(1024))
+		require.NoError(t, f.Close())
+
+		/* Large writes used to fail with EAGAIN (#210) */
+		f, err = os.Create(filepath.Join(dir, "large"))
+		require.NoError(t, err)
+		buf := make([]byte, 100*1024*1024)
+		for range 10 {
+			_, err = f.Write(buf)
+			require.NoError(t, err)
+		}
+		require.NoError(t, f.Close())
+
+		/* Changing ownership has to work even if the host side can't
+		 * actually do so */
+		require.NoError(t, os.Chown(filepath.Join(dir, "large"), 1234, 1234))
+
+		return
+	}
+
+	/* These fail over 9p */
+	m := createVirtiofsMachine(t)
+	m.AddVolumeAt(t.TempDir(), "/test-volume")
+
+	exitcode, err := m.RunInMachineWithArgs([]string{"-test.run", "TestVolumeFileOperations"})
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
+
+func TestVolumeXattrs(t *testing.T) {
+	const name = "user.fakemachine"
+
+	if InMachine() {
+		file := "/test-volume/guest"
+		require.NoError(t, os.WriteFile(file, nil, 0o600))
+		require.NoError(t, syscall.Setxattr(file, name, []byte("guest"), 0))
+
+		buf := make([]byte, 64)
+		n, err := syscall.Getxattr("/test-volume/host", name, buf)
+		require.NoError(t, err)
+		require.Equal(t, "host", string(buf[:n]))
+
+		return
+	}
+
+	/* 9p passes user.* attributes through, virtiofs has to as well */
+	for _, mount := range qemuMountTypes {
+		t.Run(mount, func(t *testing.T) {
+			dir := t.TempDir()
+			host := filepath.Join(dir, "host")
+			require.NoError(t, os.WriteFile(host, nil, 0o600))
+			if err := syscall.Setxattr(host, name, []byte("host"), 0); err != nil {
+				t.Skipf("Host directory doesn't support user extended attributes: %v", err)
+			}
+
+			m := CreateMachine(t)
+			require.NoError(t, m.SetBackendOption("mount", mount))
+			m.AddVolumeAt(dir, "/test-volume")
+
+			exitcode, err := m.RunInMachineWithArgs([]string{"-test.run", "^TestVolumeXattrs$"})
+			require.NoError(t, err)
+			require.Equal(t, 0, exitcode)
+
+			buf := make([]byte, 64)
+			n, err := syscall.Getxattr(filepath.Join(dir, "guest"), name, buf)
+			require.NoError(t, err)
+			require.Equal(t, "guest", string(buf[:n]))
+		})
+	}
+}
+
+func TestLongTmpdir(t *testing.T) {
+	/* Unix socket paths can't be longer than 107 bytes, the machine has to
+	 * start even if the temporary directory is too deep for the virtiofsd
+	 * sockets */
+	tmpdir := filepath.Join(t.TempDir(), strings.Repeat("a", 100))
+	require.NoError(t, os.Mkdir(tmpdir, 0o700))
+	t.Setenv("TMPDIR", tmpdir)
+
+	m := createVirtiofsMachine(t)
+
+	exitcode, err := m.Run("true")
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
+
 func TestDiskSuffix(t *testing.T) {
 	cases := []struct {
 		i    int
@@ -350,6 +473,53 @@ func TestDiskSuffix(t *testing.T) {
 	for _, c := range cases {
 		require.Equal(t, c.want, diskSuffix(c.i), "diskSuffix(%d)", c.i)
 	}
+}
+
+func TestRunning(t *testing.T) {
+	m := CreateMachine(t)
+	require.False(t, m.Running())
+
+	exitcode, err := m.Run("true")
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+	require.False(t, m.Running())
+}
+
+func TestBackendOptionUnknown(t *testing.T) {
+	m := CreateMachine(t)
+
+	before, err := m.BackendOptions()
+	require.NoError(t, err)
+
+	require.Error(t, m.SetBackendOption("does-not-exist", "value"))
+
+	after, err := m.BackendOptions()
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+func TestBackendOptionWhileRunning(t *testing.T) {
+	m := CreateMachine(t)
+	m.running.Store(true)
+
+	require.ErrorContains(t, m.SetBackendOption("key", "value"), "machine is running")
+}
+
+func TestBackendOptionMount(t *testing.T) {
+	m := CreateMachine(t)
+
+	require.ErrorContains(t, m.SetBackendOption("mount", "nfs"), "unknown mount type")
+
+	require.NoError(t, m.SetBackendOption("mount", "virtiofs"))
+	options, err := m.BackendOptions()
+	require.NoError(t, err)
+	require.Equal(t, "virtiofs", options["mount"])
+
+	/* An empty value selects the default */
+	require.NoError(t, m.SetBackendOption("mount", ""))
+	options, err = m.BackendOptions()
+	require.NoError(t, err)
+	require.Equal(t, "9p", options["mount"])
 }
 
 func TestImageLabelUniqueness(t *testing.T) {
@@ -400,4 +570,153 @@ func TestCommandEscaping(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 0, exitcode)
+}
+
+// linkedModulesDir returns a modules directory outside of the standard
+// location, named after the release of the host's modules directory it
+// links to.
+func linkedModulesDir(t *testing.T, m *Machine) string {
+	t.Helper()
+
+	release, err := m.backend.KernelRelease()
+	require.NoError(t, err)
+
+	hostdir := filepath.Join("/lib/modules", release)
+	if _, err := os.Stat(filepath.Join(hostdir, "modules.dep")); err != nil {
+		t.Skipf("no kernel modules directory at %s: %v", hostdir, err)
+	}
+
+	moddir := filepath.Join(t.TempDir(), release)
+	require.NoError(t, os.Symlink(hostdir, moddir))
+
+	return moddir
+}
+
+func TestModulesPath(t *testing.T) {
+	m := CreateMachine(t)
+	moddir := linkedModulesDir(t, m)
+
+	require.NoError(t, m.SetBackendOption("modules-path", moddir))
+
+	exitcode, err := m.Run("test -e /lib/modules/$(uname -r)/modules.dep")
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
+
+func TestModulesPathRelative(t *testing.T) {
+	m := CreateMachine(t)
+	moddir := linkedModulesDir(t, m)
+
+	// Relative paths must be resolved to the real directory name, also
+	// for ".", and to a symlink target independent of the working directory.
+	t.Chdir(moddir)
+	require.NoError(t, m.SetBackendOption("modules-path", "."))
+
+	release, err := m.backend.KernelRelease()
+	require.NoError(t, err)
+	require.Equal(t, filepath.Base(moddir), release)
+
+	exitcode, err := m.Run("test -e /lib/modules/$(uname -r)/modules.dep")
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
+
+// readCpioFiles returns the content of the regular files in the cpio archive
+// r, keyed by their path.
+func readCpioFiles(t *testing.T, r io.Reader) map[string]string {
+	t.Helper()
+
+	files := make(map[string]string)
+	reader := cpio.NewReader(r)
+	for {
+		hdr, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		if hdr.IsTrailer() {
+			break
+		}
+		if hdr.Type != cpio.TYPE_REG {
+			continue
+		}
+
+		content, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		files[hdr.Name] = string(content)
+	}
+
+	return files
+}
+
+func TestModulesPathInitrd(t *testing.T) {
+	m := CreateMachine(t)
+	moddir := linkedModulesDir(t, m)
+
+	require.NoError(t, m.SetBackendOption("modules-path", moddir))
+
+	release, err := m.backend.KernelRelease()
+	require.NoError(t, err)
+
+	// modinfo is in /sbin, which is added to PATH when the machine starts.
+	t.Setenv("PATH", os.Getenv("PATH")+":/sbin:/usr/sbin")
+
+	for _, mergedUsr := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mergedUsr=%t", mergedUsr), func(t *testing.T) {
+			m.mergedUsr = mergedUsr
+			prefix := ""
+			if mergedUsr {
+				prefix = "/usr"
+			}
+			destdir := prefix + "/lib/modules/" + release
+
+			var buf bytes.Buffer
+			w := writerhelper.NewWriterHelper(&buf)
+			require.NoError(t, m.writerKernelModules(w, moddir, m.backend.InitModules()))
+			require.NoError(t, w.Close())
+
+			// Everything is placed at the standard location within the
+			// initrd, not at the location of the modules on the host.
+			files := readCpioFiles(t, &buf)
+			for name := range files {
+				require.True(t, strings.HasPrefix(name, destdir+"/"), "%s is not within %s", name, destdir)
+			}
+
+			dep, ok := files[destdir+"/modules.dep"]
+			require.True(t, ok, "modules.dep missing from the initrd")
+
+			// Every module and dependency listed in modules.dep is in the
+			// initrd, at the path modules.dep gives for it.
+			for line := range strings.SplitSeq(dep, "\n") {
+				if line == "" {
+					continue
+				}
+
+				mod, deps, found := strings.Cut(line, ":")
+				require.True(t, found, "malformed modules.dep line %q", line)
+				for _, modpath := range append([]string{mod}, strings.Fields(deps)...) {
+					require.True(t, strings.HasPrefix(modpath, "/lib/modules/"+release+"/"),
+						"%s is not within the modules directory", modpath)
+					require.Contains(t, files, prefix+modpath)
+				}
+			}
+		})
+	}
+}
+
+func TestKernelPathModulesDir(t *testing.T) {
+	m := CreateMachine(t)
+
+	// The kernel is installed as vmlinuz within the modules directory.
+	moddir := filepath.Join(t.TempDir(), "1.2.3-test")
+	require.NoError(t, os.Mkdir(moddir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(moddir, "modules.dep"), nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(moddir, "vmlinuz"), nil, 0o600))
+
+	t.Chdir(moddir)
+	require.NoError(t, m.SetBackendOption("kernel-path", "vmlinuz"))
+
+	release, err := m.backend.KernelRelease()
+	require.NoError(t, err)
+	require.Equal(t, "1.2.3-test", release)
 }

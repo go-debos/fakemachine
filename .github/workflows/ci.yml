@@ -56,7 +56,10 @@ jobs:
         backend:
           - qemu
           - kvm
-    name: Test ${{matrix.os}} with ${{matrix.backend}} backend
+        mount:
+          - 9p
+          - virtiofs
+    name: Test ${{matrix.os}} with ${{matrix.backend}} backend${{ matrix.mount != '9p' && format(' and {0} volumes', matrix.mount) || '' }}
     runs-on: 'ubuntu-latest'
     defaults:
       run:
@@ -89,8 +92,8 @@ jobs:
     - name: Print fakemachine version
       run: ./fakemachine --version
 
-    - name: Run unit tests (${{matrix.backend}} backend)
-      run: go test -v ./... --backend=${{matrix.backend}} | tee test.out
+    - name: Run unit tests (${{matrix.backend}} backend, ${{matrix.mount}} volumes)
+      run: go test -v -timeout 30m ./... --backend=${{matrix.backend}} --backend-option=mount:${{matrix.mount}} | tee test.out
 
   test-name-resolution-without-resolved:
     # fakemachine should work on hosts without systemd-resolved, falling back to
