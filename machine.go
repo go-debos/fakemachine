@@ -884,6 +884,36 @@ func (m *Machine) cleanup() error {
 	return nil
 }
 
+// writeSystemConfig adds the core system configuration files to the initrd.
+func writeSystemConfig(w *writerhelper.WriterHelper) error {
+	err := w.WriteFile("/etc/machine-id", "", 0o444)
+	if err != nil {
+		return fmt.Errorf("failed to write machine-id: %w", err)
+	}
+
+	err = w.WriteFile("/etc/hostname", "fakemachine", 0o444)
+	if err != nil {
+		return fmt.Errorf("failed to write hostname: %w", err)
+	}
+
+	err = w.CopyFile("/etc/passwd")
+	if err != nil {
+		return fmt.Errorf("failed to copy passwd: %w", err)
+	}
+
+	err = w.CopyFile("/etc/group")
+	if err != nil {
+		return fmt.Errorf("failed to copy group: %w", err)
+	}
+
+	err = w.CopyFile("/etc/nsswitch.conf")
+	if err != nil {
+		return fmt.Errorf("failed to copy nsswitch.conf: %w", err)
+	}
+
+	return nil
+}
+
 func (m *Machine) buildInitrd(command string, extracontent [][2]string) (err error) {
 	//nolint:gosec // The generated initrd is intentionally executable.
 	f, err := os.OpenFile(m.initrdpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
@@ -1003,30 +1033,9 @@ func (m *Machine) buildInitrd(command string, extracontent [][2]string) (err err
 		return fmt.Errorf("failed to copy ld.so.conf.d: %w", err)
 	}
 
-	// Core system configuration
-	err = w.WriteFile("/etc/machine-id", "", 0o444)
+	err = writeSystemConfig(w)
 	if err != nil {
-		return fmt.Errorf("failed to write machine-id: %w", err)
-	}
-
-	err = w.WriteFile("/etc/hostname", "fakemachine", 0o444)
-	if err != nil {
-		return fmt.Errorf("failed to write hostname: %w", err)
-	}
-
-	err = w.CopyFile("/etc/passwd")
-	if err != nil {
-		return fmt.Errorf("failed to copy passwd: %w", err)
-	}
-
-	err = w.CopyFile("/etc/group")
-	if err != nil {
-		return fmt.Errorf("failed to copy group: %w", err)
-	}
-
-	err = w.CopyFile("/etc/nsswitch.conf")
-	if err != nil {
-		return fmt.Errorf("failed to copy nsswitch.conf: %w", err)
+		return err
 	}
 
 	// udev rules
