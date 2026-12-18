@@ -13,18 +13,21 @@ import (
 	"syscall"
 	"testing"
 
+	"al.essio.dev/pkg/shellescape"
 	"github.com/stretchr/testify/require"
 )
 
 var (
 	backendName string
 	testArg     string
+	networkURL  string
 )
 
 //nolint:gochecknoinits // Injects additional command-line flags to unit tests.
 func init() {
 	flag.StringVar(&backendName, "backend", "auto", "Fakemachine backend to use")
 	flag.StringVar(&testArg, "testarg", "", "Test specific argument")
+	flag.StringVar(&networkURL, "network-url", "", "URL fetched by TestNetworkHTTP")
 }
 
 func CreateMachine(t *testing.T) *Machine {
@@ -56,6 +59,26 @@ func TestNetworkDNS(t *testing.T) {
 	m := CreateMachine(t)
 
 	exitcode, err := m.Run("getent hosts deb.debian.org")
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
+
+// TestNetworkHTTP fetches a URL from inside the machine. CI runs it on
+// IPv4-only, IPv6-only and dual-stack hosts against a local HTTP server.
+func TestNetworkHTTP(t *testing.T) {
+	if networkURL == "" {
+		t.Skip("no -network-url given")
+	}
+
+	m := CreateMachine(t)
+
+	// Quote the URL so shell metacharacters such as '&' in a query string
+	// are passed to wget rather than interpreted by the guest's shell. The
+	// timeout stops a broken network from hanging the test.
+	command := shellescape.QuoteCommand([]string{
+		"busybox", "wget", "-q", "-T", "30", "-O", "/dev/null", networkURL,
+	})
+	exitcode, err := m.Run(command)
 	require.NoError(t, err)
 	require.Equal(t, 0, exitcode)
 }
