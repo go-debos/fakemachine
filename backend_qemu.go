@@ -318,6 +318,12 @@ func (b qemuBackend) StartQemu(kvm bool) (bool, error) {
 		return false, err
 	}
 
+	if m.debug {
+		// Debug output goes to stderr, as stdout carries the output
+		// of the command.
+		fmt.Fprintf(os.Stderr, "Running qemu: %s\n", formatCommandLine(qemuargs))
+	}
+
 	p, err := os.StartProcess(qemubin, qemuargs, &pa)
 	if err != nil {
 		return false, fmt.Errorf("failed to start qemu process: %w", err)
@@ -329,7 +335,27 @@ func (b qemuBackend) StartQemu(kvm bool) (bool, error) {
 		return false, fmt.Errorf("error waiting for qemu process: %w", err)
 	}
 
-	return pstate.Success(), nil
+	if !pstate.Success() {
+		return false, fmt.Errorf("qemu process failed (%s), command line: %s",
+			pstate, formatCommandLine(qemuargs))
+	}
+
+	return true, nil
+}
+
+// formatCommandLine joins args into a single string, single-quoting any
+// argument containing shell metacharacters so the result can be pasted
+// into a shell.
+func formatCommandLine(args []string) string {
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		if arg == "" || strings.ContainsAny(arg, " \t\n\"'\\$`;&|<>()*?[]{}~#!") {
+			arg = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+		}
+		quoted[i] = arg
+	}
+
+	return strings.Join(quoted, " ")
 }
 
 type kvmBackend struct {

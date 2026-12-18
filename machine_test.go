@@ -52,6 +52,17 @@ func TestCommandNotFound(t *testing.T) {
 	require.Equal(t, 127, exitcode)
 }
 
+func TestBackendFailure(t *testing.T) {
+	m := CreateMachine(t)
+
+	// Request more CPUs than any emulated machine supports so that the
+	// backend fails to start, then check the error explains why.
+	m.SetNumCPUs(100000)
+
+	_, err := m.Run("true")
+	require.ErrorContains(t, err, "command line: ")
+}
+
 func TestNetworkDNS(t *testing.T) {
 	m := CreateMachine(t)
 
@@ -400,4 +411,22 @@ func TestCommandEscaping(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 0, exitcode)
+}
+
+func TestDebugKeepsRuntimeDir(t *testing.T) {
+	// The runtime directory is created in TMPDIR, so use an empty one to
+	// find it afterwards.
+	tmpdir := t.TempDir()
+	t.Setenv("TMPDIR", tmpdir)
+
+	m := CreateMachine(t)
+	m.SetDebug(true)
+
+	exitcode, err := m.Run("true")
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+
+	kept, err := filepath.Glob(filepath.Join(tmpdir, "fakemachine-*", "initramfs.cpio"))
+	require.NoError(t, err)
+	require.Len(t, kept, 1, "the runtime directory and its initrd should be kept")
 }
