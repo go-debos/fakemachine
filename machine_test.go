@@ -22,13 +22,23 @@ import (
 )
 
 var (
-	backendName string
-	testArg     string
+	backendName    string
+	backendOptions = map[string]string{}
+	testArg        string
 )
 
 //nolint:gochecknoinits // Injects additional command-line flags to unit tests.
 func init() {
 	flag.StringVar(&backendName, "backend", "auto", "Fakemachine backend to use")
+	flag.Func("backend-option", "Backend specific option to set on every machine (use KEY:VALUE syntax, may be repeated)", func(option string) error {
+		key, value, found := strings.Cut(option, ":")
+		if !found {
+			return fmt.Errorf("backend option %q isn't in KEY:VALUE syntax", option)
+		}
+		backendOptions[key] = value
+
+		return nil
+	})
 	flag.StringVar(&testArg, "testarg", "", "Test specific argument")
 }
 
@@ -37,6 +47,10 @@ func CreateMachine(t *testing.T) *Machine {
 	machine, err := NewMachineWithBackend(backendName)
 	require.NoError(t, err)
 	machine.SetNumCPUs(2)
+
+	for key, value := range backendOptions {
+		require.NoError(t, machine.SetBackendOption(key, value))
+	}
 
 	return machine
 }
