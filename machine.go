@@ -496,6 +496,25 @@ SendSIGHUP=yes
 LimitNOFILE=4096
 `
 
+// environEscaper escapes the characters with a special meaning inside a
+// quoted Environment= assignment of a systemd unit: backslashes and quotes,
+// line breaks, which would end the setting, and % (a specifier).
+var environEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "%", "%%")
+
+// quoteEnviron formats environ, in "KEY=value" form, for the Environment=
+// setting of a systemd unit. Each assignment is quoted so that a value
+// containing whitespace is not split into several assignments, and the
+// characters listed for environEscaper are escaped.
+func quoteEnviron(environ []string) string {
+	quoted := make([]string, 0, len(environ))
+
+	for _, e := range environ {
+		quoted = append(quoted, `"`+environEscaper.Replace(e)+`"`)
+	}
+
+	return strings.Join(quoted, " ")
+}
+
 // helper function to generate a mount command for a given mountpoint.
 func tmplMountVolume(b backend, m mountPoint) string {
 	fsType, options := b.MountParameters(m)
@@ -865,6 +884,59 @@ func (m *Machine) cleanup() error {
 	return nil
 }
 
+// writeSystemConfig adds the core system configuration files to the initrd.
+func writeSystemConfig(w *writerhelper.WriterHelper) error {
+	err := w.WriteFile("/etc/machine-id", "", 0o444)
+	if err != nil {
+		return fmt.Errorf("failed to write machine-id: %w", err)
+	}
+
+	err = w.WriteFile("/etc/hostname", "fakemachine", 0o444)
+	if err != nil {
+		return fmt.Errorf("failed to write hostname: %w", err)
+	}
+
+	err = w.CopyFile("/etc/passwd")
+	if err != nil {
+		return fmt.Errorf("failed to copy passwd: %w", err)
+	}
+
+	err = w.CopyFile("/etc/group")
+	if err != nil {
+		return fmt.Errorf("failed to copy group: %w", err)
+	}
+
+	err = w.CopyFile("/etc/nsswitch.conf")
+	if err != nil {
+		return fmt.Errorf("failed to copy nsswitch.conf: %w", err)
+	}
+
+	return copyHostTimezone(w)
+}
+
+// copyHostTimezone copies the timezone configuration of the host into the
+// initrd, as the machine would otherwise use UTC. Files the host doesn't
+// have are skipped. Symbolic links are followed, and the zone database is
+// available in the machine through the mounted /usr.
+func copyHostTimezone(w *writerhelper.WriterHelper) error {
+	for _, file := range []string{"/etc/localtime", "/etc/timezone"} {
+		_, err := os.Stat(file)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("failed to stat %s: %w", file, err)
+		}
+
+		err = w.CopyFile(file)
+		if err != nil {
+			return fmt.Errorf("failed to copy %s: %w", file, err)
+		}
+	}
+
+	return nil
+}
+
 func (m *Machine) buildInitrd(command string, extracontent [][2]string) (err error) {
 	//nolint:gosec // The generated initrd is intentionally executable.
 	f, err := os.OpenFile(m.initrdpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
@@ -984,30 +1056,9 @@ func (m *Machine) buildInitrd(command string, extracontent [][2]string) (err err
 		return fmt.Errorf("failed to copy ld.so.conf.d: %w", err)
 	}
 
-	// Core system configuration
-	err = w.WriteFile("/etc/machine-id", "", 0o444)
+	err = writeSystemConfig(w)
 	if err != nil {
-		return fmt.Errorf("failed to write machine-id: %w", err)
-	}
-
-	err = w.WriteFile("/etc/hostname", "fakemachine", 0o444)
-	if err != nil {
-		return fmt.Errorf("failed to write hostname: %w", err)
-	}
-
-	err = w.CopyFile("/etc/passwd")
-	if err != nil {
-		return fmt.Errorf("failed to copy passwd: %w", err)
-	}
-
-	err = w.CopyFile("/etc/group")
-	if err != nil {
-		return fmt.Errorf("failed to copy group: %w", err)
-	}
-
-	err = w.CopyFile("/etc/nsswitch.conf")
-	if err != nil {
-		return fmt.Errorf("failed to copy nsswitch.conf: %w", err)
+		return err
 	}
 
 	// udev rules
@@ -1063,7 +1114,7 @@ func (m *Machine) buildInitrd(command string, extracontent [][2]string) (err err
 	}
 
 	err = w.WriteFile("etc/systemd/system/fakemachine.service",
-		fmt.Sprintf(serviceTemplate, m.backend.JobOutputTTY(), strings.Join(m.Environ, " "), resolvDep), 0o644)
+		fmt.Sprintf(serviceTemplate, m.backend.JobOutputTTY(), quoteEnviron(m.Environ), resolvDep), 0o644)
 	if err != nil {
 		return fmt.Errorf("failed to write fakemachine.service: %w", err)
 	}

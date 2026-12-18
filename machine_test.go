@@ -2,7 +2,9 @@ package fakemachine
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"flag"
 	"io"
 	"math"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -398,6 +401,84 @@ func TestCommandEscaping(t *testing.T) {
 		"-test.v", "-test.run",
 		"TestCommandEscaping", "-testarg", "$s'n\\akes",
 	})
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
+
+func TestQuoteEnviron(t *testing.T) {
+	require.Empty(t, quoteEnviron(nil))
+	require.Equal(t, `"A=b" "C=d e" "F=\"g\\h\" 100%%"`,
+		quoteEnviron([]string{"A=b", "C=d e", `F="g\h" 100%`}))
+	require.Equal(t, `"A=b\nc\r\nd"`, quoteEnviron([]string{"A=b\nc\r\nd"}))
+}
+
+func TestEnvironWithSpaces(t *testing.T) {
+	if InMachine() {
+		require.Equal(t, "a b  c", os.Getenv("FM_SPACES"))
+		require.Equal(t, `"q" \ 100%`, os.Getenv("FM_SPECIAL"))
+		require.Equal(t, "line1\nline2\r\nline3", os.Getenv("FM_NEWLINES"))
+		require.Equal(t, "yes", os.Getenv("IN_FAKE_MACHINE"))
+
+		return
+	}
+
+	m := CreateMachine(t)
+	m.SetEnviron([]string{"FM_SPACES=a b  c", `FM_SPECIAL="q" \ 100%`, "FM_NEWLINES=line1\nline2\r\nline3"})
+
+	exitcode, err := m.RunInMachineWithArgs([]string{"-test.run", "TestEnvironWithSpaces"})
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
+
+func TestTimezone(t *testing.T) {
+	if InMachine() {
+		// Asia/Kolkata has no daylight saving time and is unlikely to be
+		// the timezone of the host, so it can't pass by accident
+		loc, err := time.LoadLocation("Asia/Kolkata")
+		require.NoError(t, err)
+
+		instant := time.Date(2026, time.January, 15, 12, 0, 0, 0, time.UTC)
+		_, want := instant.In(loc).Zone()
+		_, got := instant.Local().Zone() //nolint:gosmopolitan // checks the local timezone of the machine
+		require.NotZero(t, want)
+		require.Equal(t, want, got)
+
+		return
+	}
+
+	m := CreateMachine(t)
+	m.SetEnviron([]string{"TZ=Asia/Kolkata"})
+
+	exitcode, err := m.RunInMachineWithArgs([]string{"-test.run", "TestTimezone"})
+	require.NoError(t, err)
+	require.Equal(t, 0, exitcode)
+}
+
+func localtimeSHA256(t *testing.T) string {
+	t.Helper()
+
+	data, err := os.ReadFile("/etc/localtime")
+	require.NoError(t, err)
+
+	sum := sha256.Sum256(data)
+
+	return hex.EncodeToString(sum[:])
+}
+
+func TestLocaltime(t *testing.T) {
+	if InMachine() {
+		require.Equal(t, testArg, localtimeSHA256(t))
+
+		return
+	}
+
+	if _, err := os.Stat("/etc/localtime"); err != nil {
+		t.Skip("the host has no /etc/localtime")
+	}
+
+	m := CreateMachine(t)
+
+	exitcode, err := m.RunInMachineWithArgs([]string{"-test.run", "TestLocaltime", "-testarg", localtimeSHA256(t)})
 	require.NoError(t, err)
 	require.Equal(t, 0, exitcode)
 }
