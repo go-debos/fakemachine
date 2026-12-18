@@ -391,6 +391,22 @@ func Supported() bool {
 //nolint:dupword // "proc" is intentionally repeated as the filesystem type and source.
 const initScript = `#!/bin/busybox sh
 
+# On kernels before 7.0, such as 6.12 in Debian trixie, the initramfs is the
+# rootfs mount at the top of the mount tree, and pivot_root(2) refuses to
+# move away from it. That breaks container tools such as bubblewrap and podman
+# in the machine. Move a bind mount of it over / and re-run init from there so
+# the root mount has a parent, like switch_root(8) does. Since 7.0 the rootfs
+# is an empty nullfs with the initramfs mounted on top, so this only adds a
+# harmless extra mount there.
+if [ "$1" != "--pivoted" ]; then
+  busybox mkdir /newroot
+  busybox mount --bind / /newroot
+  cd /newroot
+  busybox mount --move . /
+  exec busybox chroot . /init --pivoted
+fi
+busybox rmdir /newroot
+
 busybox mount -t proc proc /proc
 busybox mount -t sysfs none /sys
 
