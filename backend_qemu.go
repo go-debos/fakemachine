@@ -353,7 +353,68 @@ func (b qemuBackend) StartQemu(kvm bool) (bool, error) {
 		return false, fmt.Errorf("guest kernel panic: %s", msg)
 	}
 
+	// The initscript reports a failure on the serial console before it
+	// powers off, which qemu also treats as a clean shutdown. Without
+	// showBoot that message is otherwise lost if the job output console is
+	// missing, so return it as an error. With showBoot the message is
+	// already shown on the terminal, and the command's output shares the
+	// serial console, so a line starting with the marker (such as the
+	// command wrapper's out-of-memory hint) can't be told apart from an
+	// initscript failure; the log isn't scanned for it then.
+	if !m.showBoot {
+		msg, err = guestInitFailure(consoleLog)
+		if err != nil {
+			return false, fmt.Errorf("error reading guest console log: %w", err)
+		}
+		if msg != "" {
+			return false, fmt.Errorf("guest init failed: %s", msg)
+		}
+	}
+
 	return pstate.Success(), nil
+}
+
+// initFailureMarker is the prefix of the lines the initscript writes to the
+// console when it fails.
+const initFailureMarker = "fakemachine: "
+
+// guestInitFailure scans a guest console log for a failure reported by the
+// initscript and returns the first such line, or an empty string if there is
+// none. Only lines starting with the marker match, so kernel messages that
+// mention it aren't mistaken for an initscript failure. A missing log is not
+// an error, as it just means the guest never wrote to the console.
+func guestInitFailure(consoleLog string) (string, error) {
+	//nolint:gosec // consoleLog is created by fakemachine in its own tmpdir.
+	f, err := os.Open(consoleLog)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to open console log: %w", err)
+	}
+
+	// The log is only read, so a close error can't lose any data.
+	defer func() { _ = f.Close() }()
+
+	// Read the log in chunks like guestKernelPanic does, but only the
+	// first chunk of a line can start with the marker.
+	reader := bufio.NewReaderSize(f, consoleLogChunkSize)
+	lineStart := true
+	for {
+		chunk, isPrefix, err := reader.ReadLine()
+		if errors.Is(err, io.EOF) {
+			return "", nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("failed to read console log: %w", err)
+		}
+
+		if lineStart && bytes.HasPrefix(chunk, []byte(initFailureMarker)) {
+			// A message longer than a chunk is cut short.
+			return strings.TrimRight(string(chunk), "\r"), nil
+		}
+		lineStart = !isPrefix
+	}
 }
 
 // kernelPanicMarker is the prefix the kernel prints when it panics.
@@ -409,7 +470,8 @@ func guestKernelPanic(consoleLog string) (string, error) {
 	}
 }
 
-// consoleLogChunkSize is the most guestKernelPanic reads of a line at once.
+// consoleLogChunkSize is the most the console log scanners read of a line at
+// once.
 const consoleLogChunkSize = 64 * 1024
 
 type kvmBackend struct {

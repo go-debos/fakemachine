@@ -80,3 +80,65 @@ func TestKernelPanic(t *testing.T) {
 	require.Error(t, err)
 	require.ErrorContains(t, err, "guest kernel panic")
 }
+
+func TestGuestInitFailure(t *testing.T) {
+	cases := []struct {
+		name    string
+		console string
+		want    string
+	}{
+		{
+			name:    "no failure",
+			console: "[    0.000000] Linux version 6.12\r\nWelcome to Debian\r\n",
+			want:    "",
+		},
+		{
+			name: "failure",
+			console: "[    0.000000] Linux version 6.12\r\n" +
+				"fakemachine: failed to mount /usr, the kernel may lack required drivers\r\n" +
+				"[    1.234567] reboot: Power down\r\n",
+			want: "fakemachine: failed to mount /usr, the kernel may lack required drivers",
+		},
+		{
+			name:    "failure without trailing newline",
+			console: "fakemachine: failed to mount /usr",
+			want:    "fakemachine: failed to mount /usr",
+		},
+		{
+			name: "marker not at the start of a line",
+			console: "[    1.234567] fakemachine: not from the initscript\r\n" +
+				"[    1.234568] systemd[1]: fakemachine.service: Failed\r\n",
+			want: "",
+		},
+		{
+			name: "marker in a later chunk of a long line",
+			console: strings.Repeat("x", consoleLogChunkSize) +
+				"fakemachine: not at the start of the line\r\n",
+			want: "",
+		},
+		{
+			name: "failure after a line longer than a chunk",
+			console: strings.Repeat("x", 2*consoleLogChunkSize) + "\r\n" +
+				"fakemachine: failed to mount /usr\r\n",
+			want: "fakemachine: failed to mount /usr",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			log := filepath.Join(t.TempDir(), "console.log")
+			//nolint:gosec // The test uses normal umask-controlled permissions.
+			require.NoError(t, os.WriteFile(log, []byte(c.console), 0o644))
+
+			msg, err := guestInitFailure(log)
+			require.NoError(t, err)
+			require.Equal(t, c.want, msg)
+		})
+	}
+}
+
+func TestGuestInitFailureMissingLog(t *testing.T) {
+	msg, err := guestInitFailure(filepath.Join(t.TempDir(), "missing.log"))
+	require.NoError(t, err)
+	require.Empty(t, msg)
+}
