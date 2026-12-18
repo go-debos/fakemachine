@@ -394,6 +394,18 @@ const initScript = `#!/bin/busybox sh
 busybox mount -t proc proc /proc
 busybox mount -t sysfs none /sys
 
+# report an error on the console and the job output, then power off
+fail() {
+  echo "fakemachine: $1" > /dev/console
+{{- if ne .Backend.JobOutputTTY "/dev/console" }}
+  # the initramfs only has /dev/console; the job output device is missing
+  # if the kernel lacks its driver, so don't create a regular file instead
+  [ -c {{ .Backend.JobOutputTTY }} ] || busybox mount -t devtmpfs devtmpfs /dev
+  [ -c {{ .Backend.JobOutputTTY }} ] && echo "fakemachine: $1" > {{ .Backend.JobOutputTTY }}
+{{- end }}
+  busybox poweroff -f
+}
+
 # probe additional modules
 {{ range $m := .Backend.InitModules }}
 busybox modprobe {{ $m }}
@@ -401,7 +413,7 @@ busybox modprobe {{ $m }}
 
 # mount static volumes
 {{ range $point := StaticVolumes .Machine }}
-{{ MountVolume $.Backend $point }}
+{{ MountVolume $.Backend $point }} || fail "failed to mount {{ MachineDirectory $point }}, the kernel may lack required drivers"
 {{ end }}
 
 exec /lib/systemd/systemd
@@ -511,6 +523,13 @@ func tmplMountVolume(b backend, m mountPoint) string {
 	return strings.Join(mntCommand, " ")
 }
 
+// helper function to return the directory a mountpoint is mounted on inside
+// the machine, for use in error messages of the init script, since the
+// machineDirectory field is unexported.
+func tmplMachineDirectory(m mountPoint) string {
+	return m.machineDirectory
+}
+
 // helper function to return the static volumes from a machine, since the mounts variable is unexported
 // include the extra static mounts from the backend.
 func tmplStaticVolumes(m Machine) []mountPoint {
@@ -526,8 +545,9 @@ func tmplStaticVolumes(m Machine) []mountPoint {
 
 func executeInitScriptTemplate(m *Machine, b backend) ([]byte, error) {
 	helperFuncs := template.FuncMap{
-		"MountVolume":   tmplMountVolume,
-		"StaticVolumes": tmplStaticVolumes,
+		"MachineDirectory": tmplMachineDirectory,
+		"MountVolume":      tmplMountVolume,
+		"StaticVolumes":    tmplStaticVolumes,
 	}
 
 	type templateVars struct {
