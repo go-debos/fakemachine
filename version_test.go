@@ -57,3 +57,12 @@ func TestModuleVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestVersionInjected(t *testing.T) {
+	// Not parallel, as it changes the injected version for the package.
+	saved := version
+	t.Cleanup(func() { version = saved })
+
+	version = "0.0.15-1"
+	require.Equal(t, "0.0.15-1", Version())
+}
