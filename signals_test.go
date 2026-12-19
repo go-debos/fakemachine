@@ -140,7 +140,8 @@ func TestSignalCleanupHelper(t *testing.T) {
 
 // Stopping fakemachine with a signal stops the machine and removes its
 // temporary directory and scratch file, then stops fakemachine with the same
-// signal. SIGKILL can't be caught, so only the machine is stopped.
+// signal. SIGKILL can't be caught, so the machine is stopped and the scratch
+// file is gone, but the temporary directory is left with the result file.
 func TestSignalCleanup(t *testing.T) {
 	if InMachine() || os.Getenv(signalCleanupHelperEnv) != "" {
 		t.Skip("runs on the host")
@@ -192,12 +193,16 @@ func TestSignalCleanup(t *testing.T) {
 				return len(procsMentioning(tmp)) == 0
 			}, 10*time.Second, 100*time.Millisecond, "machine processes survived %s", sig)
 			if sig == syscall.SIGKILL {
-				return
+				left, err := filepath.Glob(filepath.Join(tmp, "*", "*"))
+				require.NoError(t, err)
+				require.Len(t, left, 1, "more than the result file survived %s: %v", sig, left)
+				require.Equal(t, "result", filepath.Base(left[0]))
+			} else {
+				left, err := filepath.Glob(filepath.Join(tmp, "*"))
+				require.NoError(t, err)
+				require.Empty(t, left, "temporary directory survived %s", sig)
 			}
-			left, err := filepath.Glob(filepath.Join(tmp, "*"))
-			require.NoError(t, err)
-			require.Empty(t, left, "temporary directory survived %s", sig)
-			left, err = filepath.Glob(filepath.Join(scratch, "*"))
+			left, err := filepath.Glob(filepath.Join(scratch, "*"))
 			require.NoError(t, err)
 			require.Empty(t, left, "scratch file survived %s", sig)
 		})

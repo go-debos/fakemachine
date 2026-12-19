@@ -237,6 +237,15 @@ func (b qemuBackend) StartQemu(kvm bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	// The initrd and scratch files have been removed from disk, so pass them
+	// to qemu, which opens them as /proc/self/fd/N
+	files := []*os.File{os.Stdin, os.Stdout, os.Stderr}
+	fdPath := func(f *os.File) string {
+		files = append(files, f)
+
+		return fmt.Sprintf("/proc/self/fd/%d", len(files)-1)
+	}
+
 	memory := fmt.Sprintf("%d", m.memory)
 	numcpus := fmt.Sprintf("%d", m.numcpus)
 	qemuargs := []string{
@@ -244,7 +253,7 @@ func (b qemuBackend) StartQemu(kvm bool) (bool, error) {
 		"-smp", numcpus,
 		"-m", memory,
 		"-kernel", kernelPath,
-		"-initrd", m.initrdpath,
+		"-initrd", fdPath(m.initrd),
 		"-display", "none",
 		"-netdev", "user,id=net0",
 		/* fakemachine boots the kernel directly, so the NIC's iPXE
@@ -302,8 +311,12 @@ func (b qemuBackend) StartQemu(kvm bool) (bool, error) {
 	}
 
 	for i, img := range m.images {
+		imgpath := img.path
+		if img.file != nil {
+			imgpath = fdPath(img.file)
+		}
 		qemuargs = append(qemuargs, "-drive",
-			fmt.Sprintf("file=%s,if=none,format=raw,cache=unsafe,id=drive-virtio-disk%d", img.path, i))
+			fmt.Sprintf("file=%s,if=none,format=raw,cache=unsafe,id=drive-virtio-disk%d", imgpath, i))
 		qemuargs = append(qemuargs, "-device",
 			fmt.Sprintf("virtio-blk-pci,drive=drive-virtio-disk%d,id=virtio-disk%d,serial=%s,logical_block_size=%d,physical_block_size=%d",
 				i, i, img.label, m.sectorSize, m.sectorSize))
@@ -312,7 +325,7 @@ func (b qemuBackend) StartQemu(kvm bool) (bool, error) {
 	qemuargs = append(qemuargs, "-append", strings.Join(kernelargs, " "))
 
 	pa := os.ProcAttr{
-		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
+		Files: files,
 		// Stop qemu if fakemachine dies without stopping it, for example
 		// from SIGKILL. SIGTERM lets qemu flush writes to the images.
 		Sys: &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM},
