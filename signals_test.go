@@ -140,13 +140,13 @@ func TestSignalCleanupHelper(t *testing.T) {
 
 // Stopping fakemachine with a signal stops the machine and removes its
 // temporary directory and scratch file, then stops fakemachine with the same
-// signal.
+// signal. SIGKILL can't be caught, so only the machine is stopped.
 func TestSignalCleanup(t *testing.T) {
 	if InMachine() || os.Getenv(signalCleanupHelperEnv) != "" {
 		t.Skip("runs on the host")
 	}
 
-	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGKILL} {
 		t.Run(sig.String(), func(t *testing.T) {
 			// The helper inherits an ignored signal, which fakemachine
 			// then leaves alone, e.g. SIGINT for a background job
@@ -188,7 +188,12 @@ func TestSignalCleanup(t *testing.T) {
 
 			requireStoppedBy(t, cmd.ProcessState, sig,
 				"fakemachine was not stopped by %s: %v\n%s", sig, cmd.ProcessState, &out)
-			require.Empty(t, procsMentioning(tmp), "machine processes survived %s", sig)
+			require.Eventually(t, func() bool {
+				return len(procsMentioning(tmp)) == 0
+			}, 10*time.Second, 100*time.Millisecond, "machine processes survived %s", sig)
+			if sig == syscall.SIGKILL {
+				return
+			}
 			left, err := filepath.Glob(filepath.Join(tmp, "*"))
 			require.NoError(t, err)
 			require.Empty(t, left, "temporary directory survived %s", sig)
