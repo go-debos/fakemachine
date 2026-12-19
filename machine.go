@@ -1166,7 +1166,7 @@ func (m *Machine) startup(command string, extracontent [][2]string) (code int, e
 	}
 
 	if !m.quiet {
-		fmt.Printf("Running %s using %s backend\n", command, m.backend.Name())
+		fmt.Printf("Running %s using %s backend (fakemachine %s)\n", command, m.backend.Name(), Version())
 	}
 
 	// Set a default result of failure so that if the backend fails to start
