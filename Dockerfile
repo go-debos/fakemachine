@@ -14,14 +14,14 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         ca-certificates \
         gcc \
+        git \
         golang-go && \
     rm -rf /var/lib/apt/lists/*
 
-# Build fakemachine
-ARG FAKEMACHINE_VER
+# Build fakemachine; the go tool stamps the version from the git checkout
 COPY . $GOPATH/src/github.com/go-debos/fakemachine
 WORKDIR $GOPATH/src/github.com/go-debos/fakemachine/cmd/fakemachine
-RUN go install -ldflags="-X main.Version=${FAKEMACHINE_VER}" ./...
+RUN go install ./...
 
 ### second stage - runner ###
 FROM debian:trixie-slim AS runner
