@@ -294,6 +294,8 @@ type Machine struct {
 	scratchfile  string
 	scratchdev   string
 	initrdpath   string
+
+	signals *signalCatcher
 }
 
 // NewMachine is NewMachineWithBackend with the "auto" backend, which picks
@@ -1112,6 +1114,15 @@ func (m *Machine) buildInitrd(command string, extracontent [][2]string) (err err
 //
 //nolint:nonamedreturns // Named err allows deferred cleanup errors to amend the returned error.
 func (m *Machine) startup(command string, extracontent [][2]string) (code int, err error) {
+	// Registered first so a caught signal is raised again only after every
+	// other deferred cleanup has run
+	m.signals = catchSignals()
+	defer func() {
+		signals := m.signals
+		m.signals = nil
+		signals.stop()
+	}()
+
 	defer func() {
 		if cleanupErr := m.cleanup(); cleanupErr != nil {
 			err = errors.Join(err, fmt.Errorf("cleanup failed: %w", cleanupErr))
@@ -1178,7 +1189,15 @@ func (m *Machine) startup(command string, extracontent [][2]string) (code int, e
 		return -1, fmt.Errorf("failed to create result file: %w", err)
 	}
 
+	// Don't start a machine only to stop it straight away
+	if sig := m.signals.Caught(); sig != nil {
+		return -1, fmt.Errorf("stopped by signal before starting the machine: %s", sig)
+	}
+
 	success, err := m.backend.Start()
+	if sig := m.signals.Caught(); sig != nil {
+		return -1, fmt.Errorf("machine stopped by signal: %s", sig)
+	}
 	if err != nil {
 		return -1, fmt.Errorf("error starting %s backend: %w", m.backend.Name(), err)
 	}

@@ -322,6 +322,8 @@ func (b qemuBackend) StartQemu(kvm bool) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("failed to start qemu process: %w", err)
 	}
+	// qemu exits on SIGINT, SIGTERM and SIGHUP
+	defer m.signals.forward(p)()
 
 	// wait for kvm process to exit
 	pstate, err := p.Wait()
