@@ -268,6 +268,9 @@ type mountPoint struct {
 type image struct {
 	path  string
 	label string
+	// If set, the open image file, which is passed to the machine instead
+	// of path
+	file *os.File
 }
 
 // Machine holds the configuration of a fakemachine: its backend, the host
@@ -291,9 +294,9 @@ type Machine struct {
 	scratchsize  int64
 	scratchpath  string
 	scratch32bit bool
-	scratchfile  string
+	scratch      *os.File
 	scratchdev   string
-	initrdpath   string
+	initrd       *os.File
 
 	signals *signalCatcher
 }
@@ -580,14 +583,8 @@ func (m *Machine) AddVolume(directory string) {
 // The returned string is the device path of the new image as seen inside
 // fakemachine.
 func (m *Machine) CreateImageWithLabel(path string, size int64, label string) (_ string, err error) {
-	if len(label) >= 20 {
-		return "", fmt.Errorf("image label %q too long; cannot be more than 20 characters", label)
-	}
-
-	for _, image := range m.images {
-		if image.label == label {
-			return "", fmt.Errorf("image with label %q already exists", label)
-		}
+	if err := m.checkImageLabel(label); err != nil {
+		return "", err
 	}
 
 	flags := os.O_WRONLY
@@ -616,9 +613,45 @@ func (m *Machine) CreateImageWithLabel(path string, size int64, label string) (_
 		}
 	}
 
-	m.images = append(m.images, image{path, label})
+	m.images = append(m.images, image{path: path, label: label})
 
-	return fmt.Sprintf("/dev/disk/by-fakemachine-label/%s", label), nil
+	return imageDevice(label), nil
+}
+
+func (m *Machine) checkImageLabel(label string) error {
+	if len(label) >= 20 {
+		return fmt.Errorf("image label %q too long; cannot be more than 20 characters", label)
+	}
+
+	for _, image := range m.images {
+		if image.label == label {
+			return fmt.Errorf("image with label %q already exists", label)
+		}
+	}
+
+	return nil
+}
+
+// imageDevice returns the device path of the image with the given label as
+// seen inside fakemachine.
+func imageDevice(label string) string {
+	return fmt.Sprintf("/dev/disk/by-fakemachine-label/%s", label)
+}
+
+// createUnlinked creates a file in dir and removes it from dir straight away,
+// so that it is gone however fakemachine stops, even if it is killed. The
+// file is used through the returned open file, for example by passing it to
+// another process, which opens it as /proc/self/fd/N.
+func createUnlinked(dir, pattern string) (*os.File, error) {
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create file: %w", err)
+	}
+	if err := os.Remove(f.Name()); err != nil {
+		return nil, errors.Join(fmt.Errorf("failed to remove file: %w", err), f.Close())
+	}
+
+	return f, nil
 }
 
 // CreateImage does the same as CreateImageWithLabel but lets the library pick
@@ -696,7 +729,7 @@ func (m *Machine) SetScratchFilesystem32BitCompatible(compatible bool) {
 func (m *Machine) generateFstab(w *writerhelper.WriterHelper, backend backend) error {
 	fstab := []string{"# Generated fstab file by fakemachine"}
 
-	if m.scratchfile == "" {
+	if m.scratch == nil {
 		fstab = append(fstab, "none /scratch tmpfs size=95% 0 0")
 	} else {
 		fstab = append(fstab, fmt.Sprintf("%s /scratch ext4 defaults,relatime 0 0",
@@ -823,28 +856,32 @@ func (m *Machine) setupscratch() error {
 		m.scratchpath = cwd
 	}
 
-	tmpfile, err := os.CreateTemp(m.scratchpath, "fake-scratch.img.")
+	const label = "fake-scratch"
+	if err := m.checkImageLabel(label); err != nil {
+		return err
+	}
+
+	var err error
+	m.scratch, err = createUnlinked(m.scratchpath, "fake-scratch.img.")
 	if err != nil {
 		return fmt.Errorf("failed to create temp file for scratch: %w", err)
 	}
-	m.scratchfile = tmpfile.Name()
-	if err := tmpfile.Close(); err != nil {
-		return fmt.Errorf("failed to close scratch temp file: %w", err)
+	if err := m.scratch.Truncate(m.scratchsize); err != nil {
+		return fmt.Errorf("failed to truncate scratch file: %w", err)
 	}
 
-	m.scratchdev, err = m.CreateImageWithLabel(m.scratchfile, m.scratchsize, "fake-scratch")
-	if err != nil {
-		return err
-	}
+	m.images = append(m.images, image{label: label, file: m.scratch})
+	m.scratchdev = imageDevice(label)
 
 	mkfsArgs := []string{"-q"}
 	if m.scratch32bit {
 		mkfsArgs = append(mkfsArgs, "-O", "^dir_index")
 	}
-	mkfsArgs = append(mkfsArgs, m.scratchfile)
+	mkfsArgs = append(mkfsArgs, "/proc/self/fd/3")
 
 	//nolint:noctx // Synchronous operation.
 	mkfs := exec.Command("mkfs.ext4", mkfsArgs...)
+	mkfs.ExtraFiles = []*os.File{m.scratch}
 	err = mkfs.Run()
 	if err != nil {
 		return fmt.Errorf("failed to format scratch disk: %w", err)
@@ -853,32 +890,32 @@ func (m *Machine) setupscratch() error {
 	return nil
 }
 
+// cleanup closes the scratch and initrd files, which frees them as they were
+// removed when they were created.
 func (m *Machine) cleanup() error {
-	if m.scratchfile == "" {
-		return nil
+	var errs []error
+	if m.scratch != nil {
+		if err := m.scratch.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("failed to close scratch file: %w", err))
+		}
+		m.scratch = nil
+	}
+	if m.initrd != nil {
+		if err := m.initrd.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("failed to close initrd file: %w", err))
+		}
+		m.initrd = nil
 	}
 
-	if err := os.Remove(m.scratchfile); err != nil {
-		return fmt.Errorf("failed to remove scratchfile %q: %w", m.scratchfile, err)
-	}
-
-	m.scratchfile = ""
-
-	return nil
+	return errors.Join(errs...)
 }
 
-func (m *Machine) buildInitrd(command string, extracontent [][2]string) (err error) {
-	//nolint:gosec // The generated initrd is intentionally executable.
-	f, err := os.OpenFile(m.initrdpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
+func (m *Machine) buildInitrd(dir, command string, extracontent [][2]string) (err error) {
+	m.initrd, err = createUnlinked(dir, "initramfs.cpio.")
 	if err != nil {
 		return fmt.Errorf("failed to create initrd file: %w", err)
 	}
-
-	defer func() {
-		if closeErr := f.Close(); closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("failed to close initrd file: %w", closeErr))
-		}
-	}()
+	f := m.initrd
 
 	kernelModuleDir, err := m.backend.ModulePath()
 	if err != nil {
@@ -1171,8 +1208,7 @@ func (m *Machine) startup(command string, extracontent [][2]string) (code int, e
 		return -1, err
 	}
 
-	m.initrdpath = path.Join(tmpdir, "initramfs.cpio")
-	if err := m.buildInitrd(command, extracontent); err != nil {
+	if err := m.buildInitrd(tmpdir, command, extracontent); err != nil {
 		return -1, err
 	}
 
