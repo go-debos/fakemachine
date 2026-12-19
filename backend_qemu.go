@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -311,12 +313,20 @@ func (b qemuBackend) StartQemu(kvm bool) (bool, error) {
 
 	pa := os.ProcAttr{
 		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
+		// Stop qemu if fakemachine dies without stopping it, for example
+		// from SIGKILL. SIGTERM lets qemu flush writes to the images.
+		Sys: &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM},
 	}
 
 	qemubin, err := b.QemuPath()
 	if err != nil {
 		return false, err
 	}
+
+	// The parent death signal is sent when the thread which started qemu
+	// exits, so keep to that thread until qemu has exited
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 
 	p, err := os.StartProcess(qemubin, qemuargs, &pa)
 	if err != nil {
