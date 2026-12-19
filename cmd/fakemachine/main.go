@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"runtime/debug"
 	"strings"
 
 	"al.essio.dev/pkg/shellescape"
@@ -38,39 +37,6 @@ var (
 	options Options
 	parser  = flags.NewParser(&options, flags.Default)
 )
-
-func determineVersionFromBuild() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return "unknown"
-	}
-
-	// Try vcs version first as it will only be set on a local build
-	var revision string
-	var modified bool
-	for _, setting := range info.Settings {
-		switch setting.Key {
-		case "vcs.revision":
-			revision = setting.Value
-		case "vcs.modified":
-			modified = setting.Value == "true"
-		}
-	}
-
-	if revision != "" {
-		if modified {
-			return revision + "-dirty"
-		}
-
-		return revision
-	}
-
-	if info.Main.Version != "" {
-		return info.Main.Version
-	}
-
-	return "unknown"
-}
 
 func warnLocalhost(variable string, value string) {
 	message := `WARNING: Environment variable %[1]s contains a reference to
@@ -258,9 +224,9 @@ func main() {
 
 	if options.Version {
 		// Use the injected Version from build system if set.
-		// Otherwise try to determine the version from the debug info.
+		// Otherwise use the module version recorded by the go tool.
 		if len(Version) == 0 {
-			Version = determineVersionFromBuild()
+			Version = fakemachine.Version()
 		}
 		fmt.Printf("fakemachine %v\n", Version)
 
