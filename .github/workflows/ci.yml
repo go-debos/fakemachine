@@ -80,11 +80,8 @@ jobs:
     - name: Set safe directory in container
       run: /usr/bin/git config --global --add safe.directory ${GITHUB_WORKSPACE}
 
-    - name: Define fakemachine version
-      run: echo "FAKEMACHINE_VER=$(git describe --always --tags HEAD)" >> "$GITHUB_ENV"
-
     - name: Test build
-      run: go build -ldflags="-X main.Version=${FAKEMACHINE_VER}" ./cmd/fakemachine
+      run: go build ./cmd/fakemachine
 
     - name: Print fakemachine version
       run: ./fakemachine --version
@@ -151,9 +148,6 @@ jobs:
     - name: Set safe directory in container
       run: /usr/bin/git config --global --add safe.directory ${GITHUB_WORKSPACE}
 
-    - name: Define fakemachine version
-      run: echo "FAKEMACHINE_VER=$(git describe --always --tags HEAD)" >> "$GITHUB_ENV"
-
     - name: Set up QEMU
       uses: docker/setup-qemu-action@v4
 
@@ -189,7 +183,6 @@ jobs:
         file: Dockerfile
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
-        build-args: FAKEMACHINE_VER=${{ env.FAKEMACHINE_VER }}
 
   # Job to key success status against
   allgreen:
