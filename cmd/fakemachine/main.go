@@ -6,8 +6,10 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"runtime/debug"
+	"slices"
 	"strings"
 
 	"al.essio.dev/pkg/shellescape"
@@ -21,6 +23,8 @@ var Version string
 
 type Options struct {
 	Backend                string            `short:"b" long:"backend" description:"Virtualisation backend to use" default:"auto"`
+	BackendOptions         map[string]string `short:"o" long:"backend-option" description:"Backend specific options (use -o KEY:VALUE syntax)"`
+	PrintBackendOptions    bool              `long:"print-backend-options" description:"Print the values used for the backend specific options before running"`
 	Volumes                []string          `short:"v" long:"volume" description:"volume to mount"`
 	Images                 []string          `short:"i" long:"image" description:"image to add"`
 	EnvironVars            map[string]string `short:"e" long:"environ-var" description:"Environment variables (use -e VARIABLE:VALUE syntax)"`
@@ -192,6 +196,15 @@ func createFakemachine(options Options) (*fakemachine.Machine, error) {
 		return nil, err
 	}
 
+	// Set the options in a fixed order so that, if several are invalid, the
+	// same error is reported on every run.
+	for _, key := range slices.Sorted(maps.Keys(options.BackendOptions)) {
+		if err := m.SetBackendOption(key, options.BackendOptions[key]); err != nil {
+			//nolint:wrapcheck
+			return nil, err
+		}
+	}
+
 	m.SetShowBoot(options.ShowBoot)
 	m.SetQuiet(options.Quiet)
 
@@ -242,6 +255,28 @@ func createFakemachine(options Options) (*fakemachine.Machine, error) {
 	return m, nil
 }
 
+// printBackendOptions prints the value used for each backend specific option
+// supported by the backend of the machine.
+func printBackendOptions(m *fakemachine.Machine) error {
+	options, err := m.BackendOptions()
+	if err != nil {
+		//nolint:wrapcheck
+		return err
+	}
+
+	if len(options) == 0 {
+		fmt.Println("The backend does not support any options")
+
+		return nil
+	}
+
+	for _, key := range slices.Sorted(maps.Keys(options)) {
+		fmt.Printf("Backend option %s: %q\n", key, options[key])
+	}
+
+	return nil
+}
+
 func main() {
 	// append the list of available backends to the commandline argument parser
 	opt := parser.FindOptionByLongName("backend")
@@ -271,6 +306,13 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fakemachine: couldn't create machine: %v\n", err)
 		os.Exit(1)
+	}
+
+	if options.PrintBackendOptions {
+		if err := printBackendOptions(m); err != nil {
+			fmt.Fprintf(os.Stderr, "fakemachine: %v\n", err)
+			os.Exit(1)
+		}
 	}
 
 	command := "/bin/bash"
